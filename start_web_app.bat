@@ -9,7 +9,7 @@ echo ========================================================
 echo.
 
 :: 0. Mode:  start_web_app.bat [auto ^| cpu ^| gpu] [lan]   (no argument = auto: GPU only when one is detected)
-::    lan = also reachable from other devices on the network (HOST=0.0.0.0, no login)
+::    lan = also reachable from other devices on the network (HOST=0.0.0.0, login password printed at start)
 set "MODE=%~1"
 if /i "%MODE%"=="lan" (set "MODE=auto" & set "LAN=1")
 if /i "%~2"=="lan" set "LAN=1"
@@ -24,7 +24,7 @@ if /i "%MODE%"=="cpu" (
     set "LAMA_BACKEND=onnx"
     set "EXTRACT_DEVICE=cpu"
     set "MANGA_OCR_GPU_WORKER=0"
-    echo Mode: CPU only - no GPU is used; Qwen runs on the CPU (slow).
+    echo Mode: CPU only - no GPU is used; Qwen runs on the CPU, slow.
 ) else if /i "%MODE%"=="gpu" (
     set "CPU_ONLY="
     set "LAMA_BACKEND=auto"
