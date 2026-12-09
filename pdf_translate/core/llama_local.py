@@ -113,12 +113,14 @@ def kv_args(kv_type: str):
 
 def build_cmd(binary: str, model: str, ctx: int, cpu_only: bool = False, extra: str = "",
               kv_type: str = "q8_0", mtp: bool = False):
-    cmd = [binary, "-m", model,
+    # long flag names only: current llama.cpp dropped some short ones (-ngl)
+    cmd = [binary, "--model", model,
            "--host", "127.0.0.1", "--port", str(LLAMA_PORT),
-           "-c", str(ctx),
-           "-np", "1",                       # one slot: the app sends one request at a time
-           "-ngl", "0" if cpu_only else "99",
-           "--no-mmap"]                      # weights go to VRAM without a mapped RAM copy
+           "--ctx-size", str(ctx),
+           "--parallel", "1",                # one slot: the app sends one request at a time
+           "--n-gpu-layers", "0" if cpu_only else "99",
+           "--load-mode", "none"]            # no mmap: weights go to VRAM without a mapped RAM copy
+                                             # (llama.cpp b13xxx removed --no-mmap)
     cmd += kv_args(kv_type)
     if mtp:
         cmd += ["--spec-type", "draft-mtp"]  # speculative decoding with the model's own MTP head

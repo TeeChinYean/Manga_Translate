@@ -31,10 +31,11 @@ class FindTests(unittest.TestCase):
 class BuildCmdTests(unittest.TestCase):
     def test_gpu_cmd(self):
         cmd = ll.build_cmd("srv", "m.gguf", 8192)
-        self.assertEqual(cmd[:3], ["srv", "-m", "m.gguf"])
-        for a, b in [("--port", "18089"), ("-c", "8192"), ("-ngl", "99"), ("--host", "127.0.0.1")]:
+        self.assertEqual(cmd[:3], ["srv", "--model", "m.gguf"])
+        for a, b in [("--port", "18089"), ("--ctx-size", "8192"), ("--n-gpu-layers", "99"), ("--host", "127.0.0.1")]:
             self.assertEqual(cmd[cmd.index(a) + 1], b)
-        self.assertIn("--no-mmap", cmd)
+        self.assertEqual(cmd[cmd.index("--load-mode") + 1], "none")
+        self.assertNotIn("--no-mmap", cmd)          # removed in current llama.cpp
 
     def test_kv_cache_q8_by_default(self):
         cmd = ll.build_cmd("srv", "m.gguf", 8192)
@@ -47,7 +48,7 @@ class BuildCmdTests(unittest.TestCase):
 
     def test_cpu_and_extra(self):
         cmd = ll.build_cmd("srv", "m.gguf", 4096, cpu_only=True, extra="-fa on")
-        self.assertEqual(cmd[cmd.index("-ngl") + 1], "0")
+        self.assertEqual(cmd[cmd.index("--n-gpu-layers") + 1], "0")
         self.assertEqual(cmd[-2:], ["-fa", "on"])
 
 
