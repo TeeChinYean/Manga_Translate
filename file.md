@@ -39,4 +39,5 @@
 - test_vram_record.py — 顯存基準 (B29) 記錄
 - test_auth.py — 區網登入
 - test_bat_syntax.py — .bat 區塊內 echo 括號檢查
+- test_llama_flags.py — 啟動參數都存在於下載的 llama.cpp
 - gguf_fixture.py — 產生測試用小 GGUF
