@@ -26,16 +26,18 @@ $exe = Get-ChildItem -Path $LlamaDir -Recurse -Filter "llama-server.exe" -ErrorA
 if ($exe) {
     Write-Host "[1/2] llama-server already present: $($exe.FullName)" -ForegroundColor Green
 } else {
-    Write-Host "[1/2] Finding latest llama.cpp release ($Backend)..." -ForegroundColor Yellow
-    $rel = Invoke-RestMethod "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest" -Headers @{ "User-Agent" = "manga-translate" }
+    Write-Host "[1/2] Finding newest llama.cpp build with Windows $Backend files..." -ForegroundColor Yellow
     switch ($Backend) {
-        "cuda"   { $patterns = @('^llama-.*-bin-win-cuda-12[\d.]*-x64\.zip$', '^cudart-llama-bin-win-cuda-12[\d.]*-x64\.zip$') }
-        "vulkan" { $patterns = @('^llama-.*-bin-win-vulkan-x64\.zip$') }
-        "cpu"    { $patterns = @('^llama-.*-bin-win-cpu-x64\.zip$') }
+        "cuda"   { $patterns = @('^llama-b\d+-bin-win-cuda-12[\d.]*-x64\.zip$', '^cudart-llama-bin-win-cuda-12[\d.]*-x64\.zip$') }
+        "vulkan" { $patterns = @('^llama-b\d+-bin-win-vulkan-x64\.zip$') }
+        "cpu"    { $patterns = @('^llama-b\d+-bin-win-cpu-x64\.zip$') }
     }
+    # "releases/latest" can be a release without Windows zips (e.g. v1.1.1): scan recent ones instead
+    $releases = Invoke-RestMethod "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=30" -Headers @{ "User-Agent" = "manga-translate" }
+    $rel = $releases | Where-Object { $r = $_; @($patterns | Where-Object { $p = $_; -not ($r.assets | Where-Object { $_.name -match $p }) }).Count -eq 0 } | Select-Object -First 1
+    if (-not $rel) { throw "No recent release has all of: $($patterns -join ', '). Download by hand from https://github.com/ggml-org/llama.cpp/releases and unzip into $LlamaDir" }
     foreach ($pat in $patterns) {
         $asset = $rel.assets | Where-Object { $_.name -match $pat } | Select-Object -First 1
-        if (-not $asset) { throw "No asset matching $pat in release $($rel.tag_name). Download it by hand from https://github.com/ggml-org/llama.cpp/releases and unzip into $LlamaDir" }
         $zip = Join-Path $env:TEMP $asset.name
         Write-Host "      downloading $($asset.name) ($([math]::Round($asset.size/1MB)) MB)..."
         Invoke-WebRequest $asset.browser_download_url -OutFile $zip
