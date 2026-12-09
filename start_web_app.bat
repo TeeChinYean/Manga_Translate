@@ -50,8 +50,12 @@ echo Launching browser at http://127.0.0.1:8000
 start "" "http://127.0.0.1:8000"
 
 :: 4. Start FastAPI backend
+:: Python from the project .venv (setup_env.ps1 / uv); system python only as a fallback
+set "PY=python"
+if exist "%~dp0.venv\Scripts\python.exe" set "PY=%~dp0.venv\Scripts\python.exe"
+if not exist "%~dp0.venv\Scripts\python.exe" echo [!] .venv not found - run setup_env.ps1 first. Using system python.
 echo Starting FastAPI backend server
 cd /d "%~dp0pdf_translate"
-python main.py
+"%PY%" main.py
 
 pause

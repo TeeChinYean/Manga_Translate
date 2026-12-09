@@ -15,6 +15,7 @@ flowchart LR
     PIPE["core/pipeline.py"]
     ASYNC["core/async_stages.py"]
     EXT["core/extractor.py"]
+    MOCR["core/manga_ocr_onnx.py"]
     REN["core/renderer.py"]
   end
   subgraph LLM["翻譯 / LLM"]
@@ -38,7 +39,7 @@ flowchart LR
   MAIN --> ENG & EXT & REN & DOC & TC & FON & HW & GPU & ASYNC
   PIPE --> ENG & EXT & REN & GPU
   ENG --> LL & LT
-  EXT --> MW & HW
+  EXT --> MW & HW & MOCR
   REN --> FON & LW & HW
   GPU --> HW
   DOC --> FON
@@ -51,7 +52,8 @@ flowchart LR
 | 網頁託管 / 區網 / 登入 | pdf_translate/main.py (HOST/PORT), core/auth.py, start_web_app.bat, start_web_app.ps1 |
 | MTP / KV cache / 顯存檢查 | core/llama_local.py, core/engine.py |
 | 翻譯 | core/engine.py, core/local_translator.py, core/text_check.py |
-| 擷取 / OCR | core/extractor.py, core/manga_worker.py |
+| 擷取 / OCR | core/extractor.py, core/manga_ocr_onnx.py, core/manga_worker.py (torch 可選) |
+| 安裝 | setup_env.ps1, setup_models.ps1, setup_llama.ps1, pyproject.toml, uv.lock |
 | 消字 / 排版 | core/renderer.py, core/lama_worker.py, core/fonts.py |
 | 顯存調度 | core/gpu_budget.py, core/hardware.py |
 | Excel 台本 / 校對 | core/document_skill.py |

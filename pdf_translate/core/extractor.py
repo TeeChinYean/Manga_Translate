@@ -71,6 +71,11 @@ def _ort_gpu_provider():
     return None
 
 
+def _manga_onnx_available() -> bool:
+    from core import manga_ocr_onnx
+    return manga_ocr_onnx.available()
+
+
 def _torch_cuda_available() -> bool:
     from core.hardware import cpu_only_forced
     if cpu_only_forced():
@@ -102,7 +107,7 @@ def prepare_extract_devices(force_probe: bool = True) -> dict:
         ort_gpu = _ort_gpu_provider()
         capable = {
             "comic_detector": ort_gpu is not None,
-            "manga_ocr": _torch_cuda_available(),
+            "manga_ocr": (ort_gpu is not None) if _manga_onnx_available() else _torch_cuda_available(),
             "paddle_ocr": ort_gpu is not None,
         }
         free, _src = gpu_budget.free_vram_mb(force=force_probe)
@@ -531,8 +536,8 @@ def manga_gpu_worker_wanted(n_pages=None) -> bool:
 def start_manga_gpu_worker(n_pages=None) -> bool:
     """Start the GPU MangaOCR child (non-blocking) before extraction (serial / overlap).
     See manga_gpu_worker_wanted() for when it is used."""
-    if not manga_gpu_worker_wanted(n_pages):
-        return False
+    if not manga_gpu_worker_wanted(n_pages) or _manga_onnx_available():
+        return False      # ONNX MangaOCR uses the GPU in-process (ORT provider)
     with _MANGA_GPU_LOCK:
         if _MANGA_GPU["proxy"] is not None or _MANGA_GPU["failed"]:
             return _MANGA_GPU["proxy"] is not None
@@ -590,6 +595,11 @@ def _manga_ocr_batch(mocr, images, batch_size: int = MANGA_OCR_BATCH) -> list:
     """
     if isinstance(mocr, _MangaGpuProxy):
         return mocr.batch(images)
+    if getattr(mocr, "is_onnx", False):
+        texts = []
+        for i in range(0, len(images), batch_size):
+            texts.extend(t.strip() for t in mocr.batch(images[i:i + batch_size]))
+        return texts
     import torch
     from manga_ocr.ocr import post_process
     texts = []
@@ -650,7 +660,14 @@ _OCR_READER_KO = None
 
 
 def ocr_korean_crop(crop_np) -> str:
-    """Recognise the Hangul (and Latin) text of one cropped region with EasyOCR (small `ko` model, CPU)."""
+    """Recognise the Hangul (and Latin) text of one cropped region with EasyOCR (small `ko` model, CPU).
+    Without EasyOCR (no-torch install) RapidOCR is used: weaker on Hangul."""
+    if _get_easyocr() is None:
+        paddle = _get_paddle_ocr()
+        if paddle is None:
+            return ""
+        res, _ = paddle(crop_np)
+        return " ".join(l[1].strip() for l in (res or []) if l and len(l) > 1 and l[1]).strip()
     reader = _get_ocr_reader("Korean")
     with _OCR_LOCK:
         lines = reader.readtext(crop_np, detail=0, paragraph=True)
@@ -679,22 +696,71 @@ def _get_ocr_reader(lang="Japanese"):
                 _OCR_READER_EN = eo.Reader(['en'], gpu=False)
             return _OCR_READER_EN
 
+def _load_manga_onnx():
+    """MangaOCR on ONNX Runtime (no torch); GPU = the ORT provider (DirectML / CUDA)."""
+    global _MANGA_OCR_INSTANCE
+    from core.manga_ocr_onnx import MangaOcrOnnx
+    gpu = _ort_gpu_provider() if _device_for("manga_ocr") == "gpu" else None
+    providers = [gpu, "CPUExecutionProvider"] if gpu else ["CPUExecutionProvider"]
+
+    def _load_and_warm():
+        global _MANGA_OCR_INSTANCE
+        _MANGA_OCR_INSTANCE = MangaOcrOnnx(providers=providers)
+        from PIL import Image as _Img
+        _MANGA_OCR_INSTANCE.batch([_Img.new("RGB", (64, 256), "white")])
+
+    if gpu:
+        _measure_gpu_cost("manga_ocr", _load_and_warm)
+    else:
+        _load_and_warm()
+    logger.info(f"[MangaOCR] ONNX model loaded ({_MANGA_OCR_INSTANCE.providers[0]})")
+
+
+def _fallback_detect(img_np, source_lang):
+    """Text boxes when comic-text-detector.onnx is missing: [(4 corner points, text), ...]."""
+    if _get_easyocr() is not None:
+        reader = _get_ocr_reader(source_lang)
+        with _OCR_LOCK:
+            return reader.readtext(img_np, paragraph=True, x_ths=0.15, y_ths=0.15,
+                                   text_threshold=0.60, low_text=0.35, link_threshold=0.35)
+    paddle = _get_paddle_ocr()
+    if paddle is None:
+        raise RuntimeError("No text detector: run setup_models.ps1 (comic-text-detector.onnx)")
+    res, _ = paddle(img_np)
+    return [(line[0], line[1]) for line in (res or []) if line and len(line) > 1]
+
+
 def _get_manga_ocr():
     global _MANGA_OCR_INSTANCE
-    import torch
+    if _MANGA_OCR_INSTANCE is None and _manga_onnx_available():
+        with _MANGA_OCR_LOCK:
+            if _MANGA_OCR_INSTANCE is None:
+                try:
+                    _load_manga_onnx()
+                except Exception as e:
+                    logger.warning(f"[MangaOCR] ONNX model failed to load ({e}); trying the PyTorch package")
+                    _MANGA_OCR_INSTANCE = None
+        if _MANGA_OCR_INSTANCE is not None:
+            return _MANGA_OCR_INSTANCE
+    if getattr(_MANGA_OCR_INSTANCE, "is_onnx", False):
+        return _MANGA_OCR_INSTANCE
+
+    # Fallback: the PyTorch manga_ocr package (optional install)
+    try:
+        import torch
+    except ImportError:
+        if _MANGA_OCR_INSTANCE is None:
+            logger.warning("[MangaOCR] no ONNX model (run setup_models.ps1) and no PyTorch: MangaOCR unavailable")
+        return _MANGA_OCR_INSTANCE
     use_gpu = torch.cuda.is_available() and _device_for("manga_ocr") == "gpu"
     device = 'cuda' if use_gpu else 'cpu'
-    
+
     if _MANGA_OCR_INSTANCE is None:
         with _MANGA_OCR_LOCK:
             if _MANGA_OCR_INSTANCE is None:
                 try:
-                    import os
                     from manga_ocr import MangaOcr
-                    
-                    local_model_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "manga-ocr-base")
-                    
-                    model_ref = local_model_path if os.path.exists(local_model_path) else 'kha-white/manga-ocr-base'
+                    model_ref = _manga_model_ref()
 
                     def _load_and_warm():
                         global _MANGA_OCR_INSTANCE
@@ -1173,18 +1239,8 @@ class PDFLayoutExtractor:
             logger.info(f"[ComicTextDetector] Page {page_num}: Detected {len(merged_boxes)} speech bubbles.")
             _xstat("detect", _time.time() - _t)
         else:
-            # Fallback to EasyOCR CRAFT
-            reader = _get_ocr_reader(source_lang)
-            with _OCR_LOCK:
-                ocr_results = reader.readtext(
-                    img_np,
-                    paragraph=True,
-                    x_ths=0.15,
-                    y_ths=0.15,
-                    text_threshold=0.60,
-                    low_text=0.35,
-                    link_threshold=0.35
-                )
+            # No comic-text-detector model: EasyOCR CRAFT if installed, else RapidOCR (ONNX)
+            ocr_results = _fallback_detect(img_np, source_lang)
 
             candidate_boxes = []
             for coords, text in ocr_results:
@@ -1272,6 +1328,8 @@ class PDFLayoutExtractor:
                         (max(crop_img.width, 32), max(crop_img.height, 32)),
                         Image.LANCZOS
                     )
+                if getattr(mocr, "is_onnx", False):
+                    return (mocr(crop_img) or "").strip()
                 with _MANGA_OCR_LOCK:
                     import torch
                     with torch.inference_mode():

@@ -9,6 +9,9 @@ They are downloaded / installed by the user (see README) and remain under their 
 | Component | Used for | License | Source | Checked |
 |---|---|---|---|---|
 | comic-text-detector (ONNX) | detect speech bubbles / text mask | GPL-3.0 | https://github.com/dmMaze/comic-text-detector | yes (repo page) |
+| comictextdetector.pt.onnx (download) | same model, ONNX file used by setup_models.ps1 | GPL-3.0 (model) | https://github.com/zyddnys/manga-image-translator/releases/tag/beta-0.3 | file list only |
+| manga-ocr ONNX export | MangaOCR without PyTorch (setup_models.ps1) | Apache-2.0 (manga-ocr) | https://huggingface.co/mayocream/manga-ocr-onnx | file list only |
+| LaMa-ONNX (lama_fp32.onnx) | inpainting without PyTorch (setup_models.ps1) | Apache-2.0 | https://huggingface.co/Carve/LaMa-ONNX | model card |
 | manga-ocr + manga-ocr-base | Japanese manga OCR | Apache-2.0 | https://github.com/kha-white/manga-ocr · https://huggingface.co/kha-white/manga-ocr-base | yes |
 | EasyOCR | fallback OCR | Apache-2.0 | https://github.com/JaidedAI/EasyOCR | yes |
 | RapidOCR (PaddleOCR models, ONNX) | fallback OCR | Apache-2.0 | https://github.com/RapidAI/RapidOCR | yes |

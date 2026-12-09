@@ -7,9 +7,15 @@
 ## 工具與版本
 | 工具 | 版本 | 說明 |
 |---|---|---|
-| Python | 3.10+ | 依賴見 pdf_translate/requirements.txt |
+| uv | 最新 | setup_env.ps1 安裝；pyproject.toml + uv.lock 鎖版本 |
+| Python | 3.12 (.python-version，uv 自動下載) | 不需要 PyTorch |
+| onnxruntime-directml | 1.24.x (uv.lock) | Windows GPU：偵測、MangaOCR；LaMa 走 CPU |
+| rapidocr-onnxruntime | uv.lock | 備援 OCR / 偵測 |
 | llama.cpp (llama-server) | GitHub 最新 release (setup_llama.ps1 下載時記錄 tag) | Windows CUDA 12 / Vulkan / CPU 版 |
 | 模型 | unsloth/Qwen3.5-4B-GGUF Q4_K_M (~2.7 GB) | 放在 models/ |
+| comic-text-detector.onnx | manga-image-translator beta-0.3 | pdf_translate/data/models/onnx/ |
+| lama_fp32.onnx | Carve/LaMa-ONNX | pdf_translate/data/models/onnx/ |
+| MangaOCR ONNX | mayocream/manga-ocr-onnx | pdf_translate/data/models/manga-ocr-onnx/ |
 | MTP 模型 (可選) | prithivMLmods/Qwen3.5-4B-MTP-GGUF Q4_K_M | setup_llama.ps1 -Mtp |
 
 ## 環境變數
@@ -26,10 +32,10 @@
 | LLAMA_ARGS | (空) | 額外 llama-server 參數 |
 | PDF_LLM_MAX_CTX | 8192 | LLM 上下文 |
 | LLM_THINKING | (空) | 1 = 保留 Qwen 思考 |
+| MANGA_OCR_BEAMS | 4 | 1 = greedy，較快、準確度略低 |
 
 ## 測試
 ```
-pip install httpx fastapi
-python -m unittest discover -s test
+uv run python -m unittest discover -s test
 ```
-(Windows 上會跳過兩個用 shell 假伺服器的測試)
+(Windows 上會跳過用 shell 假伺服器的測試；沒下載模型時跳過真模型測試)

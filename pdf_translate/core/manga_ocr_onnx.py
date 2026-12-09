@@ -1,0 +1,196 @@
+"""MangaOCR on ONNX Runtime (no PyTorch / transformers).
+
+Model: data/models/manga-ocr-onnx/ (setup_models.ps1, from mayocream/manga-ocr-onnx):
+  encoder_model.onnx  pixel_values (B,3,224,224) -> last_hidden_state
+  decoder_model.onnx  input_ids (B,T) + encoder_hidden_states -> logits (B,T,V)
+  vocab.txt           one token per line (BERT Japanese char vocab)
+Decoding follows the model's generation_config.json like manga_ocr's model.generate():
+beam search (num_beams=4, length_penalty=2.0, early_stopping) with no_repeat_ngram_size=3.
+MANGA_OCR_BEAMS=1 switches to greedy (faster, a little less accurate).
+"""
+import json
+import os
+import re
+import threading
+
+import numpy as np
+from PIL import Image
+
+MODEL_DIR = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "models", "manga-ocr-onnx"))
+REQUIRED = ("encoder_model.onnx", "decoder_model.onnx", "vocab.txt")
+MAX_NEW_TOKENS = 64          # same cap as the torch path (model.generate(max_new_tokens=64))
+
+
+def available(model_dir: str = MODEL_DIR) -> bool:
+    return all(os.path.isfile(os.path.join(model_dir, f)) for f in REQUIRED)
+
+
+# ── text clean-up (same rules as manga_ocr.ocr.post_process) ──────────────────
+def _h2z(text: str) -> str:
+    """Half-width ASCII letters / digits / symbols -> full-width (jaconv.h2z ascii+digit)."""
+    out = []
+    for ch in text:
+        o = ord(ch)
+        if 0x21 <= o <= 0x7E:
+            out.append(chr(o + 0xFEE0))
+        elif ch == " ":
+            out.append("　")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def post_process(text: str) -> str:
+    text = "".join(text.split())
+    text = text.replace("…", "...")
+    text = re.sub("[・.]{2,}", lambda m: (m.end() - m.start()) * ".", text)
+    return _h2z(text)
+
+
+class MangaOcrOnnx:
+    is_onnx = True
+
+    def __init__(self, model_dir: str = MODEL_DIR, providers=None):
+        import onnxruntime as ort
+        self.model_dir = model_dir
+        providers = providers or ["CPUExecutionProvider"]
+        opts = ort.SessionOptions()
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        self.encoder = ort.InferenceSession(os.path.join(model_dir, "encoder_model.onnx"), opts, providers=providers)
+        self.decoder = ort.InferenceSession(os.path.join(model_dir, "decoder_model.onnx"), opts, providers=providers)
+        self.providers = self.encoder.get_providers()
+        with open(os.path.join(model_dir, "vocab.txt"), encoding="utf-8") as f:
+            self.vocab = [line.rstrip("\n") for line in f]
+        cfg = self._json("preprocessor_config.json")
+        size = cfg.get("size", 224)
+        self.size = (size.get("width", 224), size.get("height", 224)) if isinstance(size, dict) else (size, size)
+        self.mean = np.array(cfg.get("image_mean", [0.5, 0.5, 0.5]), dtype=np.float32).reshape(3, 1, 1)
+        self.std = np.array(cfg.get("image_std", [0.5, 0.5, 0.5]), dtype=np.float32).reshape(3, 1, 1)
+        self.resample = cfg.get("resample", 2)               # 2 = bilinear (ViTImageProcessor default)
+        gen = self._json("generation_config.json")
+        self.start_id = int(gen.get("decoder_start_token_id", 2))
+        self.eos_id = int(gen.get("eos_token_id", 3))
+        self.pad_id = int(gen.get("pad_token_id", 0))
+        self.special_max = 5                                  # ids < 5: [PAD] [UNK] [CLS] [SEP] [MASK]
+        self.num_beams = int(os.getenv("MANGA_OCR_BEAMS", gen.get("num_beams", 4)))
+        self.no_repeat = int(gen.get("no_repeat_ngram_size", 3))
+        self.length_penalty = float(gen.get("length_penalty", 2.0))
+        self.lock = threading.Lock()
+
+    def _json(self, name):
+        try:
+            with open(os.path.join(self.model_dir, name), encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+
+    def preprocess(self, img: Image.Image) -> np.ndarray:
+        img = img.convert("L").convert("RGB").resize(self.size, self.resample)
+        x = np.asarray(img, dtype=np.float32).transpose(2, 0, 1) / 255.0
+        return (x - self.mean) / self.std
+
+    def decode_ids(self, ids) -> str:
+        toks = []
+        for i in ids:
+            i = int(i)
+            if i == self.eos_id:
+                break
+            if i < self.special_max or i >= len(self.vocab):
+                continue
+            toks.append(self.vocab[i].replace("##", ""))
+        return post_process("".join(toks))
+
+    def _decode_step(self, ids, hidden):
+        logits = self.decoder.run(None, {"input_ids": ids, "encoder_hidden_states": hidden})[0][:, -1, :]
+        logits = logits.astype(np.float64)
+        logits -= logits.max(-1, keepdims=True)
+        return logits - np.log(np.exp(logits).sum(-1, keepdims=True))      # log-softmax
+
+    def _ban_repeats(self, ids, logp):
+        """no_repeat_ngram_size: a token may not complete an n-gram already in the sequence."""
+        n = self.no_repeat
+        if n <= 0 or ids.shape[1] < n:
+            return
+        for r in range(ids.shape[0]):
+            seq = ids[r].tolist()
+            prefix = seq[-(n - 1):]
+            for i in range(len(seq) - n + 1):
+                if seq[i:i + n - 1] == prefix:
+                    logp[r, seq[i + n - 1]] = -np.inf
+
+    def _beam_search(self, hidden):
+        B, K, V = hidden.shape[0], self.num_beams, len(self.vocab)
+        hid = np.repeat(hidden, K, axis=0)
+        ids = np.full((B * K, 1), self.start_id, dtype=np.int64)
+        scores = np.zeros((B, K))
+        scores[:, 1:] = -1e9                      # step 1: expand beam 0 only
+        hyps = [[] for _ in range(B)]              # (score, token list) per image
+        done = np.zeros(B, dtype=bool)
+        for step in range(MAX_NEW_TOKENS):
+            logp = self._decode_step(ids, hid)
+            self._ban_repeats(ids, logp)
+            cand = (scores.reshape(-1, 1) + logp).reshape(B, K * V)
+            top = np.argsort(-cand, axis=1)[:, :2 * K]
+            parents = np.zeros((B, K), dtype=np.int64)
+            tokens = np.full((B, K), self.pad_id, dtype=np.int64)
+            new_scores = np.full((B, K), -1e9)
+            for b in range(B):
+                if done[b]:
+                    continue
+                k = 0
+                for rank, flat in enumerate(top[b]):
+                    beam, tok = divmod(int(flat), V)
+                    sc = cand[b, flat]
+                    if not np.isfinite(sc):
+                        break
+                    if tok == self.eos_id:
+                        if rank < K:
+                            seq = ids[b * K + beam, 1:].tolist()
+                            hyps[b].append((sc / ((step + 1) ** self.length_penalty), seq))
+                        continue
+                    parents[b, k], tokens[b, k], new_scores[b, k] = beam, tok, sc
+                    k += 1
+                    if k == K:
+                        break
+                if len(hyps[b]) >= K:                      # early_stopping=True
+                    done[b] = True
+            rows = (np.arange(B)[:, None] * K + parents).reshape(-1)
+            ids = np.concatenate([ids[rows], tokens.reshape(-1, 1)], axis=1)
+            scores = new_scores
+            if done.all():
+                break
+        out = []
+        for b in range(B):
+            if not hyps[b]:                                # ran out of steps: take live beams
+                n = ids.shape[1] - 1
+                hyps[b] = [(scores[b, k] / (n ** self.length_penalty), ids[b * K + k, 1:].tolist())
+                           for k in range(K)]
+            out.append(max(hyps[b], key=lambda h: h[0])[1])
+        return out
+
+    def _greedy(self, hidden):
+        n = hidden.shape[0]
+        ids = np.full((n, 1), self.start_id, dtype=np.int64)
+        done = np.zeros(n, dtype=bool)
+        for _ in range(MAX_NEW_TOKENS):
+            logp = self._decode_step(ids, hidden)
+            self._ban_repeats(ids, logp)
+            nxt = logp.argmax(-1).astype(np.int64)
+            nxt[done] = self.pad_id
+            ids = np.concatenate([ids, nxt[:, None]], axis=1)
+            done |= nxt == self.eos_id
+            if done.all():
+                break
+        return [row[1:].tolist() for row in ids]
+
+    def batch(self, images) -> list:
+        if not images:
+            return []
+        x = np.stack([self.preprocess(im) for im in images]).astype(np.float32)
+        with self.lock:
+            hidden = self.encoder.run(None, {"pixel_values": x})[0]
+            seqs = self._beam_search(hidden) if self.num_beams > 1 else self._greedy(hidden)
+        return [self.decode_ids(seq) for seq in seqs]
+
+    def __call__(self, img: Image.Image) -> str:
+        return self.batch([img])[0]

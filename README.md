@@ -123,9 +123,13 @@ flowchart TD
 
 ## 🚀 快速上手使用
 
-### **注意**
-
-需要自己去下载 qwen3.5:4b, MangaOCR, EasyOCR, LaMa，以及运行本地 Qwen 用的 **llama-server.exe**（见下方「下载 llama-server.exe」）。
+### 一次性安装（不需要 PyTorch、不需要 Docker）
+```powershell
+powershell -ExecutionPolicy Bypass -File setup_env.ps1      # uv 建 .venv（会自己下载 Python 3.12）
+powershell -ExecutionPolicy Bypass -File setup_models.ps1   # 气泡检测 + LaMa + MangaOCR，全是 ONNX（约 760 MB）
+powershell -ExecutionPolicy Bypass -File setup_llama.ps1    # llama.cpp + Qwen（见下）
+```
+OCR / 消字全部用 ONNX Runtime（Windows 上是 DirectML，N 卡 / A 卡 / Intel 都能用 GPU）。旧的 PyTorch 路线仍可选：`setup_env.ps1 -Torch`。
 
 ### 本地 Qwen：一键下载 llama.cpp + 模型（不需要 Docker）
 ```powershell
@@ -141,10 +145,7 @@ powershell -ExecutionPolicy Bypass -File setup_llama.ps1 -Mtp       # 可选：�
 - llama-server 的日志：`pdf_translate/data/llama-server.log`。
 
 ### 1. 安装环境
-电脑需要先装好 Python 3.10+，拉取项目并安装依赖：
-```bash
-pip install -r pdf_translate/requirements.txt
-```
+见上面「一次性安装」。不用 uv 的话：`pip install -r pdf_translate/requirements.txt`（里面有 DirectML 的注意事项）。
 
 ### 2. 一键启动
 在 Windows 里直接双击运行根目录下的脚本：

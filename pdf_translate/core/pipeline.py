@@ -1,4 +1,5 @@
 import os
+from core.hardware import torch_empty_cache
 import json
 import time
 import asyncio
@@ -235,11 +236,11 @@ async def _run_pipeline_async(pdf_path, page_range_str, source_lang, target_lang
                 update_progress()
 
         # 自动选择：CUDA 下显存充足就不强制卸载模型，节省重新载入时间
-        import torch
         from core.gpu_budget import free_vram_mb
+        from core.hardware import torch_cuda_available
 
         def should_unload():
-            if not torch.cuda.is_available():
+            if not torch_cuda_available():
                 return True
             free, _ = free_vram_mb()
             # LaMa 与 LLM 需要较多显存，剩余不足 2GB 时清理
@@ -287,8 +288,7 @@ async def _run_pipeline_async(pdf_path, page_range_str, source_lang, target_lang
             if should_unload():
                 from core.extractor import unload_models as unload_ocr
                 await asyncio.to_thread(unload_ocr)
-                if torch.cuda.is_available() and torch.cuda.is_initialized():
-                    torch.cuda.empty_cache()
+                torch_empty_cache()
 
             # 重绘
             await asyncio.gather(*[render_single_page_job(page) for page in chunk])
@@ -315,8 +315,7 @@ async def _run_pipeline_async(pdf_path, page_range_str, source_lang, target_lang
             print(f"\n[Pipeline] 🧹 所有页面处理完毕，释放重绘资源...")
             from core.renderer import unload_models as unload_renderer
             await asyncio.to_thread(unload_renderer)
-            if torch.cuda.is_available() and torch.cuda.is_initialized():
-                torch.cuda.empty_cache()
+            torch_empty_cache()
 
         rendered_images = render_tasks
             
@@ -368,9 +367,7 @@ async def _run_pipeline_async(pdf_path, page_range_str, source_lang, target_lang
             unload_renderer()
             from core.extractor import unload_models as unload_ocr
             unload_ocr()
-            import torch
-            if torch.cuda.is_available() and torch.cuda.is_initialized():  # never create a CUDA context here (B29)
-                torch.cuda.empty_cache()
+            torch_empty_cache()
         except Exception:
             pass
 

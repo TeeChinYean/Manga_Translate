@@ -75,6 +75,19 @@ def _torch_cuda() -> bool:
         return False
 
 
+torch_cuda_available = _torch_cuda      # PyTorch is optional: False when it is not installed
+
+
+def torch_empty_cache():
+    """Release cached CUDA memory when PyTorch is installed and already using CUDA (no-op otherwise)."""
+    try:
+        import torch
+        if torch.cuda.is_available() and torch.cuda.is_initialized():  # never create a CUDA context (B29)
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
 def gpu_info() -> dict:
     """{"gpu": bool, "source": str, "name": str}"""
     if cpu_only_forced():

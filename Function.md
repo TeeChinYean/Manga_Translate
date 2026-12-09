@@ -5,15 +5,17 @@
 | pdf_translate/main.py | FastAPI 伺服器、上傳 / 狀態 / 編輯 / 下載 API；`HOST`、`PORT` 控制綁定位址，非本機時一定要密碼 | auth, engine, extractor, renderer, document_skill, text_check, fonts, hardware, gpu_budget, async_stages |
 | core/engine.py | 翻譯主邏輯；檢查並自動啟動 LLM (port 18089)；請求預設關閉 Qwen 思考；啟動後量顯存，被擠掉時重啟 (B29) | llama_local, local_translator |
 | core/llama_local.py | 找 `llama/` 內的 llama-server 與 `models/*.gguf`，直接啟動 (無 Docker)，KV cache 預設 8-bit；讀 GGUF 判斷 MTP，MTP 啟動失敗自動改不帶 MTP；日誌寫到 data/llama-server.log | 被 engine 使用 |
+| core/manga_ocr_onnx.py | MangaOCR 用 ONNX Runtime 跑 (無 torch)：beam search 4 + no_repeat 3，同原版設定 | 被 extractor 使用 |
 | core/auth.py | 區網登入 (HTTP Basic，APP_PASSWORD) | 被 main.py 使用 |
 | core/pipeline.py / async_stages.py | 擷取 → 翻譯 → 重繪 的流水線 | engine, extractor, renderer, gpu_budget |
-| core/extractor.py | 偵測氣泡 + OCR | manga_worker, hardware |
+| core/extractor.py | 偵測氣泡 + OCR；優先 ONNX MangaOCR，沒偵測模型時用 EasyOCR 或 RapidOCR | manga_ocr_onnx, manga_worker, hardware |
 | core/renderer.py | LaMa 消字 + 中文排版 | fonts, lama_worker, hardware |
 | core/local_translator.py | 本地翻譯備援 | — |
 | core/text_check.py | 譯文檢查與重譯提示 | — |
 | core/document_skill.py | Excel 台本匯出 / 回填 | fonts |
 | core/fonts.py / hardware.py / gpu_budget.py | 字型、GPU 偵測、顯存預算 | hardware |
 | core/llm_filter.py | 舊 OCR 後處理 (目前沒被引用) | — |
+| setup_env.ps1 / setup_models.ps1 | uv 建 .venv；下載 ONNX 模型 | pyproject.toml, uv.lock |
 | setup_llama.ps1 | 一次性下載 llama.cpp 與 Qwen 3.5 4B GGUF | llama_local |
 | start_web_app.bat / .ps1 | 一鍵啟動；`lan` / `-Lan` 開放區網 | main.py |
 

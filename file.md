@@ -2,6 +2,9 @@
 
 **/ (根目錄)**
 - start_web_app.bat / start_web_app.ps1 — 啟動腳本 (auto|cpu|gpu, lan)
+- setup_env.ps1 — uv 建 .venv (無 torch；-Torch 加舊路線)
+- setup_models.ps1 — 下載 comic-text-detector / LaMa / MangaOCR ONNX
+- pyproject.toml, uv.lock, .python-version — 套件與版本鎖
 - setup_llama.ps1 — 下載 llama.cpp + GGUF
 - llama/ (git 忽略) — llama-server.exe 等
 - models/ (git 忽略) — *.gguf
@@ -15,6 +18,7 @@
 **pdf_translate/core/**
 - llama_local.py — find_llama_server, find_model, gguf_nextn_layers, mtp_wanted, kv_args, build_cmd, config_key, launch, note_stop
 - auth.py — password, check_header, install
+- manga_ocr_onnx.py — MangaOcrOnnx (batch, __call__), post_process, available
 - engine.py — ensure_turbovec_llm_ready, llm_available, restart_llm_if_evicted, record_llm_vram, _call_turbovec_llm_raw …
 - pipeline.py — run_pipeline, cancel_task
 - async_stages.py — run_three_stage_pipeline, PipelineCancelled
@@ -24,7 +28,7 @@
 - text_check.py — check_and_fix, find_issues …
 - document_skill.py — LocalDocumentSkill, read_corrections …
 - fonts.py — list_fonts, resolve_font
-- hardware.py — gpu_info, gpu_available, cpu_only_forced
+- hardware.py — gpu_info, gpu_available, cpu_only_forced, torch_cuda_available, torch_empty_cache
 - gpu_budget.py — free_vram_mb, plan_placement
 - manga_worker.py / lama_worker.py — worker_main (子程序)
 - llm_filter.py — LLMTextPreprocessor (未使用)
@@ -41,3 +45,5 @@
 - test_bat_syntax.py — .bat 區塊內 echo 括號檢查
 - test_llama_flags.py — 啟動參數都存在於下載的 llama.cpp
 - gguf_fixture.py — 產生測試用小 GGUF
+- test_manga_ocr_onnx.py — ONNX MangaOCR 規則、解碼、真模型
+- test_no_torch.py — 沒有 torch 也能啟動並用 ONNX

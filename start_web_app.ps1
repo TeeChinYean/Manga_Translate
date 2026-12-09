@@ -54,6 +54,11 @@ if ($Lan) {
 
 $env:PYTHONIOENCODING = "utf-8"
 $env:PYTHONUTF8 = "1"
+$py = Join-Path $ScriptDir ".venv\Scripts\python.exe"
+if (-not (Test-Path $py)) {
+    Write-Host "[!] 没有 .venv —— 先运行 setup_env.ps1。暂时使用系统 python。" -ForegroundColor DarkYellow
+    $py = "python"
+}
 Set-Location (Join-Path $ScriptDir "pdf_translate")
 
-python main.py
+& $py main.py

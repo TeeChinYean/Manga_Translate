@@ -1,0 +1,31 @@
+[project]
+name = "manga-translate"
+version = "1.0.0"
+description = "Local manga PDF translation (ONNX Runtime + llama.cpp, no PyTorch needed)"
+requires-python = ">=3.10,<3.14"
+dependencies = [
+    "fastapi>=0.100",
+    "uvicorn>=0.22",
+    "python-multipart>=0.0.6",
+    "httpx>=0.24",
+    "pymupdf>=1.22",
+    "opencv-python>=4.7",
+    "pillow>=9.5",
+    "numpy>=1.24",
+    "openpyxl>=3.1",
+    "psutil>=5.9",
+    "rapidocr-onnxruntime>=1.2",
+    # DirectML = GPU on any Windows card (NVIDIA / AMD / Intel); plain CPU build elsewhere
+    "onnxruntime-directml>=1.17; sys_platform == 'win32'",
+    "onnxruntime>=1.17; sys_platform != 'win32'",
+]
+
+[project.optional-dependencies]
+# Old PyTorch path (MangaOCR / EasyOCR / big-lama on CUDA). Not needed with the ONNX models.
+torch = ["torch>=2.1", "manga-ocr>=0.1.11", "easyocr>=1.7"]
+
+[tool.uv]
+package = false
+# rapidocr-onnxruntime pulls the CPU "onnxruntime"; on Windows it would replace the DirectML
+# build (same module name) and the GPU provider would disappear.
+override-dependencies = ["onnxruntime>=1.17; sys_platform != 'win32'"]

@@ -221,6 +221,10 @@ LAMA_INPROC = os.getenv("LAMA_INPROC", "0") == "1"   # 1 = old in-process CUDA (
 def _load_torch_lama():
     try:
         import torch
+    except ImportError:
+        logger.info("[LaMa] PyTorch not installed -> ONNX (lama_fp32.onnx)")
+        return None
+    try:
         if not torch.cuda.is_available():
             logger.info("[LaMa] LAMA_BACKEND=torch but CUDA is not available -> ONNX CPU")
             return None
