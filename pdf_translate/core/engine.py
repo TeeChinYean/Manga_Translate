@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 # ── Turbovec LLM Configuration (Replaces Ollama) ──────────────────────────────
 TURBOVEC_API_URL = os.getenv("TURBOVEC_API_URL", "http://localhost:18088/v1/chat/completions")
 LLAMA_SERVER_DIRECT_URL = os.getenv("LLAMA_SERVER_URL", "http://127.0.0.1:18089/v1/chat/completions")
-TURBOVEC_MODEL = os.getenv("TURBOVEC_MODEL", "docker.io/ai/qwen3.5:4b-q4_K_M")
+TURBOVEC_MODEL = os.getenv("TURBOVEC_MODEL", "qwen3.5-4b")
 
 _LLAMA_KEY = None
 
@@ -110,7 +110,7 @@ def _wait_health(max_wait_seconds: float) -> bool:
 # although the LLM alone needs ~3184 MB -> generation ~4x slower (11 s -> 46 s). A restart puts
 # the whole model back in VRAM (~7-10 s), far cheaper than a slow translation.
 LLM_EVICT_TOLERANCE_MB = 200
-LLAMA_SERVER_IMAGES = ("llama-server.exe", "com.docker.llama-server.exe")
+LLAMA_SERVER_IMAGES = ("llama-server.exe",)
 
 
 def _rag_dirs():
@@ -194,9 +194,7 @@ def restart_llm_if_evicted() -> bool:
                    f"to system RAM (slow). Restarting llama-server to bring it back into VRAM (B29).")
     try:
         if os.name == "nt":
-            # The native launcher (qwen_turbovec_rag/app/llm_launcher.py) runs
-            # models\llama-cuda\bin\llama-server.exe; Docker Desktop runs com.docker.llama-server.exe.
-            # Killing only the Docker name left the native server alive, so B29 never restarted (B31).
+            # llama-server.exe is started by core/llama_local.py or qwen_turbovec_rag (B31).
             for image in LLAMA_SERVER_IMAGES:
                 subprocess.run(["taskkill", "/F", "/IM", image], capture_output=True, timeout=15)
         else:
@@ -257,9 +255,18 @@ def ensure_turbovec_llm_ready(auto_launch: bool = True, max_wait_seconds: int = 
                     "waiting for it instead of launching another.")
         return _wait_health(max_wait_seconds)
 
-    # 2. Find llm_launcher.py in qwen_turbovec_rag
-    candidate_dirs = _rag_dirs()
-    rag_dir = None
+    # 2a. Project-local llama.cpp (llama/ + models/*.gguf): start llama-server directly
+    from core import llama_local
+    if llama_local.launch(PDF_LLM_MAX_CTX, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                         "..", "data", "llama-server.log")):
+        _LAST_LAUNCH["t"] = time.time()
+        max_wait_seconds = max(max_wait_seconds, 90)   # first load from disk can take ~60 s
+        rag_dir = "local"
+    else:
+        rag_dir = None
+
+    # 2b. Fallback: llm_launcher.py in qwen_turbovec_rag
+    candidate_dirs = [] if rag_dir else _rag_dirs()
     for d in candidate_dirs:
         norm_d = os.path.normpath(d)
         if os.path.exists(os.path.join(norm_d, "app", "llm_launcher.py")):
@@ -267,30 +274,32 @@ def ensure_turbovec_llm_ready(auto_launch: bool = True, max_wait_seconds: int = 
             break
 
     if not rag_dir:
-        logger.warning("⚡ [Turbovec LLM] qwen_turbovec_rag not found; cannot auto-launch LLM.")
+        logger.warning("⚡ [Turbovec LLM] no llama-server/model in llama/ + models/ and no qwen_turbovec_rag; "
+                       "cannot auto-launch LLM (Google is used instead).")
         return False
 
-    logger.info(f"⚡ [Turbovec LLM] Starting local Qwen 3.5 4B model via {rag_dir} (ctx <= {PDF_LLM_MAX_CTX})...")
-    _LAST_LAUNCH["t"] = time.time()
-    import subprocess
-    cmd = [sys.executable, os.path.join("app", "llm_launcher.py"), "--model", "1"]
-    try:
-        CREATE_NEW_PROCESS_GROUP = 0x00000200
-        DETACHED_PROCESS = 0x00000008
-        subprocess.Popen(
-            cmd,
-            cwd=rag_dir,
-            # LLM_NO_MMAP: weights go to VRAM without a ~2.6 GB memory-mapped copy in RAM
-            env={**os.environ, "LLM_MAX_CTX": str(PDF_LLM_MAX_CTX), "LLM_NO_MMAP": "1"},
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
-            close_fds=True
-        )
-    except Exception as e:
-        logger.warning(f"⚡ [Turbovec LLM] Failed spawning llm_launcher.py: {e}")
-        return False
+    if rag_dir != "local":
+        logger.info(f"⚡ [Turbovec LLM] Starting local Qwen 3.5 4B model via {rag_dir} (ctx <= {PDF_LLM_MAX_CTX})...")
+        _LAST_LAUNCH["t"] = time.time()
+        import subprocess
+        cmd = [sys.executable, os.path.join("app", "llm_launcher.py"), "--model", "1"]
+        try:
+            CREATE_NEW_PROCESS_GROUP = 0x00000200
+            DETACHED_PROCESS = 0x00000008
+            subprocess.Popen(
+                cmd,
+                cwd=rag_dir,
+                # LLM_NO_MMAP: weights go to VRAM without a ~2.6 GB memory-mapped copy in RAM
+                env={**os.environ, "LLM_MAX_CTX": str(PDF_LLM_MAX_CTX), "LLM_NO_MMAP": "1"},
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+                close_fds=True
+            )
+        except Exception as e:
+            logger.warning(f"⚡ [Turbovec LLM] Failed spawning llm_launcher.py: {e}")
+            return False
 
     # 3. Wait until port 18089 responds to /health
     start_t = time.time()
@@ -430,6 +439,9 @@ def _call_turbovec_llm_raw(payload: dict, timeout: float = 15.0):
     """
     if "model" not in payload or not payload["model"]:
         payload["model"] = TURBOVEC_MODEL
+    # Qwen 3.5 thinks by default; translation needs the answer only (LLM_THINKING=1 keeps it on)
+    if os.getenv("LLM_THINKING") != "1":
+        payload.setdefault("chat_template_kwargs", {"enable_thinking": False})
 
     headers = {}
     key = _get_llama_api_key()

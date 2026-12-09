@@ -1,0 +1,35 @@
+# file.md — 資料夾內容
+
+**/ (根目錄)**
+- start_web_app.bat / start_web_app.ps1 — 啟動腳本 (auto|cpu|gpu, lan)
+- setup_llama.ps1 — 下載 llama.cpp + GGUF
+- llama/ (git 忽略) — llama-server.exe 等
+- models/ (git 忽略) — *.gguf
+- project-map.md, Function.md, file.md, Environment.md, Bug.md, README.md, FEATURES.md, ROADMAP.md
+
+**pdf_translate/**
+- main.py — FastAPI `app`；路由 `/`, `/api/v1/translate/*`, `/api/v1/edit/*`, `/api/v1/preview/render`, `/api/v1/fonts`, `/api/v1/download/{filename}`
+- download_model.py, export_onnx.py — 模型下載 / ONNX 匯出
+- templates/index.html — 網頁介面
+
+**pdf_translate/core/**
+- llama_local.py — find_llama_server, find_model, build_cmd, launch
+- engine.py — ensure_turbovec_llm_ready, llm_available, restart_llm_if_evicted, _call_turbovec_llm_raw …
+- pipeline.py — run_pipeline, cancel_task
+- async_stages.py — run_three_stage_pipeline, PipelineCancelled
+- extractor.py — prepare_extract_devices, OCR / 偵測函式
+- renderer.py — preload_lama, LaMa sessions, 排版
+- local_translator.py — LocalTranslator, get_local_translator
+- text_check.py — check_and_fix, find_issues …
+- document_skill.py — LocalDocumentSkill, read_corrections …
+- fonts.py — list_fonts, resolve_font
+- hardware.py — gpu_info, gpu_available, cpu_only_forced
+- gpu_budget.py — free_vram_mb, plan_placement
+- manga_worker.py / lama_worker.py — worker_main (子程序)
+- llm_filter.py — LLMTextPreprocessor (未使用)
+
+**test/**
+- helpers.py — sys.path 與假專案目錄
+- test_llama_local.py — llama-server 尋找 / 指令 / 啟動
+- test_engine_launch.py — engine 自動啟動假 llama-server，檢查 enable_thinking=False
+- test_hosting.py — HOST/PORT、無 Docker 預設

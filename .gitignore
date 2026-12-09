@@ -73,3 +73,8 @@ GOAL.md
 tests/
 pdf_translate/test_*.py
 pre_commit_check.bat
+
+# Local llama.cpp binaries and GGUF models (setup_llama.ps1)
+llama/
+models/
+pdf_translate/data/llama-server.log

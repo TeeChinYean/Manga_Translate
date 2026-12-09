@@ -1,0 +1,55 @@
+# 專案導航圖 (project-map)
+
+```mermaid
+flowchart LR
+  subgraph Start["啟動"]
+    BAT["start_web_app.bat / .ps1"]
+    SETUP["setup_llama.ps1<br/>下載 llama.cpp + GGUF"]
+  end
+  subgraph API["API (main.py)"]
+    MAIN["FastAPI app<br/>pdf_translate/main.py"]
+    UI["網頁介面<br/>templates/index.html"]
+  end
+  subgraph Pipeline["流程"]
+    PIPE["core/pipeline.py"]
+    ASYNC["core/async_stages.py"]
+    EXT["core/extractor.py"]
+    REN["core/renderer.py"]
+  end
+  subgraph LLM["翻譯 / LLM"]
+    ENG["core/engine.py"]
+    LL["core/llama_local.py<br/>直接啟動 llama-server"]
+    LT["core/local_translator.py"]
+    TC["core/text_check.py"]
+    LF["core/llm_filter.py (未被引用)"]
+  end
+  subgraph Shared["Shared/Utils"]
+    DOC["core/document_skill.py"]
+    FON["core/fonts.py"]
+    HW["core/hardware.py"]
+    GPU["core/gpu_budget.py"]
+    MW["core/manga_worker.py"]
+    LW["core/lama_worker.py"]
+  end
+  BAT --> MAIN
+  SETUP -.-> LL
+  MAIN --> UI
+  MAIN --> ENG & EXT & REN & DOC & TC & FON & HW & GPU & ASYNC
+  PIPE --> ENG & EXT & REN & GPU
+  ENG --> LL & LT
+  EXT --> MW & HW
+  REN --> FON & LW & HW
+  GPU --> HW
+  DOC --> FON
+  LL -->|"port 18089"| LLAMA["llama/ llama-server.exe<br/>models/*.gguf"]
+```
+
+| Feature / Function | Related files |
+|---|---|
+| 本地 LLM 啟動 (llama.cpp) | core/llama_local.py, core/engine.py, setup_llama.ps1 |
+| 網頁託管 / 區網 | pdf_translate/main.py (HOST/PORT), start_web_app.bat, start_web_app.ps1 |
+| 翻譯 | core/engine.py, core/local_translator.py, core/text_check.py |
+| 擷取 / OCR | core/extractor.py, core/manga_worker.py |
+| 消字 / 排版 | core/renderer.py, core/lama_worker.py, core/fonts.py |
+| 顯存調度 | core/gpu_budget.py, core/hardware.py |
+| Excel 台本 / 校對 | core/document_skill.py |

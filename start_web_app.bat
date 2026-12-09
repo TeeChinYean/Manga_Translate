@@ -8,9 +8,17 @@ echo    PDF Manga Translation Service (Port 8000)
 echo ========================================================
 echo.
 
-:: 0. Mode:  start_web_app.bat [cpu ^| gpu]   (no argument = auto: GPU only when one is detected)
+:: 0. Mode:  start_web_app.bat [auto ^| cpu ^| gpu] [lan]   (no argument = auto: GPU only when one is detected)
+::    lan = also reachable from other devices on the network (HOST=0.0.0.0, no login)
 set "MODE=%~1"
+if /i "%MODE%"=="lan" (set "MODE=auto" & set "LAN=1")
+if /i "%~2"=="lan" set "LAN=1"
 if "%MODE%"=="" set "MODE=auto"
+if "%LAN%"=="1" (
+    set "HOST=0.0.0.0"
+    echo LAN mode: open http://^<this PC's IP^>:8000 on another device. No login - use on a trusted network only.
+    ipconfig | findstr /c:"IPv4"
+)
 if /i "%MODE%"=="cpu" (
     set "CPU_ONLY=1"
     set "LAMA_BACKEND=onnx"

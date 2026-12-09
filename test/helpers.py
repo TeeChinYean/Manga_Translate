@@ -1,0 +1,17 @@
+"""Shared test helpers: put pdf_translate/ on sys.path and make a fake repo layout."""
+import os
+import sys
+import tempfile
+
+REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+sys.path.insert(0, os.path.join(REPO, "pdf_translate"))
+
+
+def fake_repo(files):
+    """Create a temp dir with the given relative files (empty). Returns its path."""
+    root = tempfile.mkdtemp(prefix="mt_test_")
+    for rel in files:
+        path = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "w").close()
+    return root

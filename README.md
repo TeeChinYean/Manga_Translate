@@ -127,6 +127,14 @@ flowchart TD
 
 需要自己去下载 qwen3.5:4b, MangaOCR, EasyOCR, LaMa，以及运行本地 Qwen 用的 **llama-server.exe**（见下方「下载 llama-server.exe」）。
 
+### 最快方式：一键下载 llama.cpp + 模型（不需要 Docker）
+```powershell
+powershell -ExecutionPolicy Bypass -File setup_llama.ps1            # NVIDIA；AMD/Intel 加 -Backend vulkan
+start_web_app.bat                                                    # 只有本机
+start_web_app.bat auto lan                                           # 局域网其他设备也能打开 http://<本机IP>:8000
+```
+`setup_llama.ps1` 把 llama-server 放进 `llama/`、Qwen 3.5 4B GGUF 放进 `models/`，后端会自己启动它（端口 18089），不再需要 `qwen_turbovec_rag`。
+
 ### 下载 llama-server.exe（本地 Qwen 翻译必需）
 本地 Qwen 由 [llama.cpp](https://github.com/ggml-org/llama.cpp) 的 `llama-server.exe` 运行（端口 `127.0.0.1:18089`），本项目**不附带**这个程序，需要自己下载：
 

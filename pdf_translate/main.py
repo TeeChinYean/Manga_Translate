@@ -1853,6 +1853,10 @@ async def download_translated_file(filename: str):
         raise HTTPException(status_code=404, detail="Requested file not found on disk.")
 
 
+# HOST=0.0.0.0 makes the web UI reachable from other devices on the LAN (no login!)
+HOST = os.getenv("HOST", "127.0.0.1")
+PORT = int(os.getenv("PORT", "8000"))
+
 if __name__ == "__main__":
     # Ensure port 8000 is clean and free from previous dead processes
     import subprocess
@@ -1860,7 +1864,7 @@ if __name__ == "__main__":
         res = subprocess.run(['netstat', '-ano'], capture_output=True, text=True)
         my_pid = os.getpid()
         for line in res.stdout.splitlines():
-            if ':8000' in line and 'LISTENING' in line:
+            if f':{PORT}' in line and 'LISTENING' in line:
                 pid = line.strip().split()[-1]
                 if pid.isdigit() and int(pid) != my_pid:
                     os.system(f'taskkill /F /PID {pid} >nul 2>&1')
@@ -1869,4 +1873,4 @@ if __name__ == "__main__":
         pass
 
     import uvicorn
-    uvicorn.run(app, host="127.0.0.1", port=8000)
+    uvicorn.run(app, host=HOST, port=PORT)

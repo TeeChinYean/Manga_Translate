@@ -1,0 +1,25 @@
+# Function.md — 檔案用途
+
+| 檔案 | 用途 | 連接 |
+|---|---|---|
+| pdf_translate/main.py | FastAPI 伺服器、上傳 / 狀態 / 編輯 / 下載 API；`HOST`、`PORT` 環境變數控制綁定位址 | engine, extractor, renderer, document_skill, text_check, fonts, hardware, gpu_budget, async_stages |
+| core/engine.py | 翻譯主邏輯；檢查並自動啟動 LLM (port 18089)；請求預設關閉 Qwen 思考 | llama_local, local_translator |
+| core/llama_local.py | 找 `llama/` 內的 llama-server 與 `models/*.gguf`，直接啟動 (無 Docker)；日誌寫到 data/llama-server.log | 被 engine 使用 |
+| core/pipeline.py / async_stages.py | 擷取 → 翻譯 → 重繪 的流水線 | engine, extractor, renderer, gpu_budget |
+| core/extractor.py | 偵測氣泡 + OCR | manga_worker, hardware |
+| core/renderer.py | LaMa 消字 + 中文排版 | fonts, lama_worker, hardware |
+| core/local_translator.py | 本地翻譯備援 | — |
+| core/text_check.py | 譯文檢查與重譯提示 | — |
+| core/document_skill.py | Excel 台本匯出 / 回填 | fonts |
+| core/fonts.py / hardware.py / gpu_budget.py | 字型、GPU 偵測、顯存預算 | hardware |
+| core/llm_filter.py | 舊 OCR 後處理 (目前沒被引用) | — |
+| setup_llama.ps1 | 一次性下載 llama.cpp 與 Qwen 3.5 4B GGUF | llama_local |
+| start_web_app.bat / .ps1 | 一鍵啟動；`lan` / `-Lan` 開放區網 | main.py |
+
+```mermaid
+flowchart LR
+  BAT[start_web_app] --> MAIN[main.py]
+  MAIN --> ENG[engine.py] --> LL[llama_local.py] --> SRV[llama-server :18089]
+  SETUP[setup_llama.ps1] --> SRV
+  MAIN --> EXT[extractor.py] & REN[renderer.py]
+```

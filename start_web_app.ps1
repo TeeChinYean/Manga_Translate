@@ -4,7 +4,8 @@
 
 param(
     [ValidateSet("auto", "cpu", "gpu")]
-    [string]$Mode = "auto"    # cpu = 完全用 CPU；gpu = 优先用 GPU；auto = 检测到 GPU 才用
+    [string]$Mode = "auto",   # cpu = 完全用 CPU；gpu = 优先用 GPU；auto = 检测到 GPU 才用
+    [switch]$Lan              # -Lan: 局域网其他设备也能访问 (HOST=0.0.0.0)
 )
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -55,7 +56,7 @@ if ($llm18088) {
             }
         }
     } else {
-        Write-Host "   提示: 如需启用本地大模型，请确保 qwen_turbovec_rag 目录存在。" -ForegroundColor DarkYellow
+        Write-Host "   提示: 后端会直接用 llama/ 里的 llama-server 和 models/*.gguf 启动大模型（先运行 setup_llama.ps1）。" -ForegroundColor DarkYellow
     }
 }
 }
@@ -72,6 +73,13 @@ $browserJob = [powershell]::Create().AddScript({
     Start-Process "http://127.0.0.1:8000"
 })
 $browserJob.BeginInvoke() | Out-Null
+
+if ($Lan) {
+    $env:HOST = "0.0.0.0"
+    $ips = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" } | Select-Object -ExpandProperty IPAddress
+    foreach ($ip in $ips) { Write-Host "• 局域网访问: http://${ip}:8000" -ForegroundColor Cyan }
+    Write-Host "  注意: 没有登录密码，只在信任的网络使用。首次运行 Windows 防火墙会询问，选「专用网络」允许。" -ForegroundColor DarkYellow
+}
 
 $env:PYTHONIOENCODING = "utf-8"
 $env:PYTHONUTF8 = "1"
