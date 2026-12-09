@@ -131,8 +131,8 @@ flowchart TD
 ```powershell
 powershell -ExecutionPolicy Bypass -File setup_llama.ps1            # NVIDIA；AMD/Intel 加 -Backend vulkan
 powershell -ExecutionPolicy Bypass -File setup_llama.ps1 -Mtp       # 可选：带 MTP 头的模型（推测解码，可能更快）
-start_web_app.bat                                                    # 只有本机
-start_web_app.bat auto lan                                           # 局域网其他设备也能打开 http://<本机IP>:8000
+.\start_web_app.bat                                                  # 只有本机（PowerShell 要加 .\）
+.\start_web_app.bat auto lan                                         # 局域网其他设备也能打开 http://<本机IP>:8000
 ```
 - `setup_llama.ps1` 把 llama-server 放进 `llama/`、Qwen 3.5 4B GGUF 放进 `models/`；后端自己启动它（端口 18089，上下文 8192，KV cache 8-bit）。
 - 模型文件带 MTP 层时自动开 MTP（`LLAMA_MTP=0` 关掉）；带 MTP 启动失败会自动改成不带 MTP 再启动一次。

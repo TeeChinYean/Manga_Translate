@@ -45,9 +45,12 @@ class MtpChoiceTests(unittest.TestCase):
         self.assertNotIn("--spec-type", ll.build_cmd("srv", "m.gguf", 8192))
 
     def test_mtp_model_picked_first(self):
-        root = fake_repo(["models/A-Q4_K_M.gguf", "models/Qwen3.5-4B.Q4_K_M-MTP.gguf"])
+        root = fake_repo([])
+        os.makedirs(os.path.join(root, "models"))
+        write_gguf(os.path.join(root, "models", "A-Q4_K_M.gguf"))
+        write_gguf(os.path.join(root, "models", "Qwen3.5-4B.Q5_K_M.gguf"), nextn=1)   # name has no "MTP"
         os.environ.pop("LLAMA_MODEL_PATH", None)
-        self.assertTrue(ll.find_model(root).endswith("-MTP.gguf"))
+        self.assertTrue(ll.find_model(root).endswith("Q5_K_M.gguf"))
 
 
 FAKE = """#!/bin/sh

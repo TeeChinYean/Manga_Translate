@@ -2,7 +2,7 @@
 
 Looks for:
   binary : env LLAMA_SERVER_BIN, else <repo>/llama/**/llama-server(.exe), else PATH
-  model  : env LLAMA_MODEL_PATH, else <repo>/models/*.gguf (an MTP model first, mmproj skipped)
+  model  : env LLAMA_MODEL_PATH, else <repo>/models/*.gguf (one with MTP layers first, mmproj skipped)
 Env:
   LLAMA_KV_TYPE  q8_0 (default) 8-bit KV cache; f16 = llama.cpp default
   LLAMA_MTP      auto (default: on when the GGUF has MTP/NextN layers) | 1 | 0
@@ -48,7 +48,8 @@ def find_model(repo_dir: str = REPO_DIR):
         return env if os.path.isfile(env) else None
     hits = [p for p in sorted(glob.glob(os.path.join(repo_dir, "models", "*.gguf")))
             if "mmproj" not in os.path.basename(p).lower()]
-    hits.sort(key=lambda p: "mtp" not in os.path.basename(p).lower())   # MTP model first
+    # a model with MTP layers first (read from the file; the name may not say "MTP")
+    hits.sort(key=lambda p: gguf_nextn_layers(p) == 0)
     return hits[0] if hits else None
 
 
