@@ -38,4 +38,5 @@
 - test_mtp.py — GGUF MTP 偵測、MTP 參數、失敗改不帶 MTP
 - test_vram_record.py — 顯存基準 (B29) 記錄
 - test_auth.py — 區網登入
+- test_bat_syntax.py — .bat 區塊內 echo 括號檢查
 - gguf_fixture.py — 產生測試用小 GGUF
