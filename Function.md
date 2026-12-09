@@ -4,7 +4,7 @@
 |---|---|---|
 | pdf_translate/main.py | FastAPI 伺服器、上傳 / 狀態 / 編輯 / 下載 API；`HOST`、`PORT` 環境變數控制綁定位址 | engine, extractor, renderer, document_skill, text_check, fonts, hardware, gpu_budget, async_stages |
 | core/engine.py | 翻譯主邏輯；檢查並自動啟動 LLM (port 18089)；請求預設關閉 Qwen 思考 | llama_local, local_translator |
-| core/llama_local.py | 找 `llama/` 內的 llama-server 與 `models/*.gguf`，直接啟動 (無 Docker)；日誌寫到 data/llama-server.log | 被 engine 使用 |
+| core/llama_local.py | 找 `llama/` 內的 llama-server 與 `models/*.gguf`，直接啟動 (無 Docker)，KV cache 預設 8-bit；日誌寫到 data/llama-server.log | 被 engine 使用 |
 | core/pipeline.py / async_stages.py | 擷取 → 翻譯 → 重繪 的流水線 | engine, extractor, renderer, gpu_budget |
 | core/extractor.py | 偵測氣泡 + OCR | manga_worker, hardware |
 | core/renderer.py | LaMa 消字 + 中文排版 | fonts, lama_worker, hardware |

@@ -18,6 +18,7 @@
 | PORT | 8000 | 網頁埠 |
 | LLAMA_SERVER_BIN | llama/**/llama-server.exe | 指定 llama-server |
 | LLAMA_MODEL_PATH | models/*.gguf | 指定模型 |
+| LLAMA_KV_TYPE | q8_0 | KV cache 精度；f16 = 關閉 8-bit |
 | LLAMA_ARGS | (空) | 額外 llama-server 參數 |
 | PDF_LLM_MAX_CTX | 8192 | LLM 上下文 |
 | LLM_THINKING | (空) | 1 = 保留 Qwen 思考 |

@@ -36,6 +36,15 @@ class BuildCmdTests(unittest.TestCase):
             self.assertEqual(cmd[cmd.index(a) + 1], b)
         self.assertIn("--no-mmap", cmd)
 
+    def test_kv_cache_q8_by_default(self):
+        cmd = ll.build_cmd("srv", "m.gguf", 8192)
+        self.assertEqual(cmd[cmd.index("--flash-attn") + 1], "on")
+        self.assertEqual(cmd[cmd.index("--cache-type-k") + 1], "q8_0")
+        self.assertEqual(cmd[cmd.index("--cache-type-v") + 1], "q8_0")
+
+    def test_kv_f16_turns_it_off(self):
+        self.assertNotIn("--cache-type-k", ll.build_cmd("srv", "m.gguf", 8192, kv_type="f16"))
+
     def test_cpu_and_extra(self):
         cmd = ll.build_cmd("srv", "m.gguf", 4096, cpu_only=True, extra="-fa on")
         self.assertEqual(cmd[cmd.index("-ngl") + 1], "0")

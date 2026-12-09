@@ -3,7 +3,8 @@
 Looks for:
   binary : env LLAMA_SERVER_BIN, else <repo>/llama/**/llama-server(.exe), else PATH
   model  : env LLAMA_MODEL_PATH, else the first *.gguf in <repo>/models/ (mmproj files skipped)
-Extra server flags can be added with env LLAMA_ARGS (e.g. "-fa on --cache-type-k q8_0").
+KV cache is 8-bit (q8_0) by default; env LLAMA_KV_TYPE=f16 turns it off.
+Extra server flags can be added with env LLAMA_ARGS.
 """
 import glob
 import logging
@@ -38,13 +39,23 @@ def find_model(repo_dir: str = REPO_DIR):
     return hits[0] if hits else None
 
 
-def build_cmd(binary: str, model: str, ctx: int, cpu_only: bool = False, extra: str = ""):
+def kv_args(kv_type: str):
+    """KV cache type: q8_0 (default) halves KV VRAM vs f16; quantized V needs flash attention.
+    LLAMA_KV_TYPE=f16 restores llama.cpp's default."""
+    if not kv_type or kv_type.lower() == "f16":
+        return []
+    return ["--flash-attn", "on", "--cache-type-k", kv_type, "--cache-type-v", kv_type]
+
+
+def build_cmd(binary: str, model: str, ctx: int, cpu_only: bool = False, extra: str = "",
+              kv_type: str = "q8_0"):
     cmd = [binary, "-m", model,
            "--host", "127.0.0.1", "--port", str(LLAMA_PORT),
            "-c", str(ctx),
            "-np", "1",                       # one slot: the app sends one request at a time
            "-ngl", "0" if cpu_only else "99",
            "--no-mmap"]                      # weights go to VRAM without a mapped RAM copy
+    cmd += kv_args(kv_type)
     if extra:
         cmd += shlex.split(extra, posix=os.name != "nt")
     return cmd
@@ -58,7 +69,7 @@ def launch(ctx: int, log_path: str) -> bool:
                        f"model={model or 'NOT FOUND'} (run setup_llama.ps1)")
         return False
     cmd = build_cmd(binary, model, ctx, cpu_only=os.getenv("CPU_ONLY", "").strip().lower() in ("1", "true", "yes", "on"),
-                    extra=os.getenv("LLAMA_ARGS", ""))
+                    extra=os.getenv("LLAMA_ARGS", ""), kv_type=os.getenv("LLAMA_KV_TYPE", "q8_0"))
     logger.info(f"[llama.cpp] starting: {' '.join(cmd)}  (log: {log_path})")
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     flags = 0x00000200 | 0x00000008 if os.name == "nt" else 0   # new process group | detached
