@@ -728,7 +728,10 @@ def _load_manga_onnx_on(providers, gpu: bool):
         _measure_gpu_cost("manga_ocr", _load_and_warm)
     else:
         _load_and_warm()
-    logger.info(f"[MangaOCR] ONNX model loaded ({_MANGA_OCR_INSTANCE.providers[0]})")
+    m = _MANGA_OCR_INSTANCE
+    beams = getattr(m, "num_beams", 1)
+    logger.info(f"[MangaOCR] ONNX model loaded ({m.providers[0]}, {'int8' if getattr(m, 'int8', False) else 'fp32'}, "
+                f"{'greedy' if beams == 1 else f'beam {beams}'})")
 
 
 def _fallback_detect(img_np, source_lang):

@@ -82,6 +82,24 @@ def _jp_font():
 
 @unittest.skipUnless(mo.available(), "MangaOCR ONNX model not downloaded (setup_models.ps1)")
 class RealModelTests(unittest.TestCase):
+    def test_defaults_greedy_and_int8_when_present(self):
+        m = mo.MangaOcrOnnx()
+        self.assertEqual(m.num_beams, 1)
+        has_int8 = os.path.isfile(os.path.join(mo.MODEL_DIR, "encoder_model_int8.onnx"))
+        self.assertEqual(m.int8, has_int8)
+
+    def test_broken_int8_falls_back_to_fp32(self):
+        import shutil, tempfile
+        d = tempfile.mkdtemp()
+        for f in os.listdir(mo.MODEL_DIR):
+            if not f.endswith("_int8.onnx"):
+                os.symlink(os.path.join(mo.MODEL_DIR, f), os.path.join(d, f))
+        for f in ("encoder_model_int8.onnx", "decoder_model_int8.onnx"):
+            open(os.path.join(d, f), "wb").write(b"not an onnx file")
+        m = mo.MangaOcrOnnx(model_dir=d)
+        self.assertFalse(m.int8)
+        shutil.rmtree(d)
+
     def test_reads_japanese(self):
         font = _jp_font()
         if font is None:

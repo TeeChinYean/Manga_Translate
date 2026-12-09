@@ -4,9 +4,12 @@ Model: data/models/manga-ocr-onnx/ (setup_models.ps1, from mayocream/manga-ocr-o
   encoder_model.onnx  pixel_values (B,3,224,224) -> last_hidden_state
   decoder_model.onnx  input_ids (B,T) + encoder_hidden_states -> logits (B,T,V)
   vocab.txt           one token per line (BERT Japanese char vocab)
-Decoding follows the model's generation_config.json like manga_ocr's model.generate():
-beam search (num_beams=4, length_penalty=2.0, early_stopping) with no_repeat_ngram_size=3.
-MANGA_OCR_BEAMS=1 switches to greedy (faster, a little less accurate).
+  *_int8.onnx         optional int8 copies, used when present (MANGA_OCR_INT8=0: fp32)
+
+Speed (50 Japanese crops, 2 CPU cores, test bench in Environment.md):
+  fp32 beam4 49.7 s | fp32 greedy 21.6 s | int8 beam4 27.7 s | int8 greedy 12.1 s
+  exact match 88% / 94% / 88% / 94%  -> default: int8 + greedy with no_repeat_ngram_size=3.
+MANGA_OCR_BEAMS=4 restores the model's own beam search (num_beams=4, length_penalty=2.0).
 """
 import json
 import os
@@ -56,8 +59,14 @@ class MangaOcrOnnx:
         providers = providers or ["CPUExecutionProvider"]
         opts = ort.SessionOptions()
         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        self.encoder = ort.InferenceSession(os.path.join(model_dir, "encoder_model.onnx"), opts, providers=providers)
-        self.decoder = ort.InferenceSession(os.path.join(model_dir, "decoder_model.onnx"), opts, providers=providers)
+        self.int8 = self._model_file("encoder_model").endswith("_int8.onnx")
+        try:
+            self._open(ort, opts, providers)
+        except Exception:
+            if not self.int8:
+                raise
+            self.int8 = False                      # unusable int8 copy: use the fp32 files
+            self._open(ort, opts, providers)
         self.providers = self.encoder.get_providers()
         with open(os.path.join(model_dir, "vocab.txt"), encoding="utf-8") as f:
             self.vocab = [line.rstrip("\n") for line in f]
@@ -72,10 +81,25 @@ class MangaOcrOnnx:
         self.eos_id = int(gen.get("eos_token_id", 3))
         self.pad_id = int(gen.get("pad_token_id", 0))
         self.special_max = 5                                  # ids < 5: [PAD] [UNK] [CLS] [SEP] [MASK]
-        self.num_beams = int(os.getenv("MANGA_OCR_BEAMS", gen.get("num_beams", 4)))
+        self.num_beams = int(os.getenv("MANGA_OCR_BEAMS", "1"))   # greedy: 2-4x faster, as accurate (see top)
         self.no_repeat = int(gen.get("no_repeat_ngram_size", 3))
         self.length_penalty = float(gen.get("length_penalty", 2.0))
         self.lock = threading.Lock()
+
+    def _model_file(self, stem):
+        int8 = os.path.join(self.model_dir, stem + "_int8.onnx")
+        if os.getenv("MANGA_OCR_INT8", "1") != "0" and os.path.isfile(int8):
+            return int8
+        return os.path.join(self.model_dir, stem + ".onnx")
+
+    def _open(self, ort, opts, providers):
+        suffix = "_int8.onnx" if self.int8 else ".onnx"
+        enc = ort.InferenceSession(os.path.join(self.model_dir, "encoder_model" + suffix), opts, providers=providers)
+        dec = ort.InferenceSession(os.path.join(self.model_dir, "decoder_model" + suffix), opts, providers=providers)
+        if "pixel_values" not in {i.name for i in enc.get_inputs()} or \
+                not {"input_ids", "encoder_hidden_states"} <= {i.name for i in dec.get_inputs()}:
+            raise ValueError(f"unexpected inputs in {suffix} MangaOCR model")
+        self.encoder, self.decoder = enc, dec
 
     def _json(self, name):
         try:

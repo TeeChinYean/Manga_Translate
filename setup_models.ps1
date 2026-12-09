@@ -2,7 +2,7 @@
 # One-time setup: download the ONNX models (no PyTorch needed).
 #   comic-text-detector  -> pdf_translate\data\models\onnx\comic-text-detector.onnx  (~95 MB)
 #   LaMa inpainting      -> pdf_translate\data\models\onnx\lama_fp32.onnx           (~208 MB)
-#   MangaOCR (ONNX)      -> pdf_translate\data\models\manga-ocr-onnx\               (~460 MB)
+#   MangaOCR (ONNX)      -> pdf_translate\data\models\manga-ocr-onnx\               (~460 MB + ~117 MB int8)
 #
 #   powershell -ExecutionPolicy Bypass -File setup_models.ps1
 # Files that already exist are skipped.
@@ -31,6 +31,12 @@ Get-File "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx" (J
 Write-Host "[3/3] MangaOCR (ONNX)" -ForegroundColor Yellow
 foreach ($f in "encoder_model.onnx", "decoder_model.onnx", "vocab.txt", "preprocessor_config.json", "generation_config.json", "special_tokens_map.json") {
     Get-File "https://huggingface.co/mayocream/manga-ocr-onnx/resolve/main/$f" (Join-Path $Mocr $f)
+}
+
+Write-Host "[+] MangaOCR int8 (about 4x faster on CPU; optional)" -ForegroundColor Yellow
+foreach ($f in "encoder_model_int8.onnx", "decoder_model_int8.onnx") {
+    try { Get-File "https://huggingface.co/onnx-community/manga-ocr-base-ONNX/resolve/main/onnx/$f" (Join-Path $Mocr $f) }
+    catch { Write-Host "  skip  $f ($($_.Exception.Message)) - the fp32 model is used" -ForegroundColor DarkYellow }
 }
 
 Write-Host ""

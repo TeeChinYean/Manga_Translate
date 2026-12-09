@@ -32,10 +32,13 @@
 | LLAMA_ARGS | (空) | 額外 llama-server 參數 |
 | PDF_LLM_MAX_CTX | 8192 | LLM 上下文 |
 | LLM_THINKING | (空) | 1 = 保留 Qwen 思考 |
-| MANGA_OCR_BEAMS | 4 | 1 = greedy，較快、準確度略低 |
+| MANGA_OCR_BEAMS | 1 | 4 = 原版 beam search (慢 ~2-4 倍；合成測試準確度沒更好) |
+| MANGA_OCR_INT8 | 1 | 0 = 用 fp32 模型 (int8 檔案存在時預設用 int8) |
 
 ## 測試
 ```
 uv run python -m unittest discover -s test
 ```
 (Windows 上會跳過用 shell 假伺服器的測試；沒下載模型時跳過真模型測試)
+
+MangaOCR 速度 / 準確度 bench：在 pdf_translate/ 執行 `uv run python ../test/bench_manga_ocr.py`
