@@ -79,7 +79,17 @@ from core.extractor import PDFLayoutExtractor
 from core.engine import HighPerformanceTranslationEngine
 from core.renderer import PDFLayoutRenderer
 
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s', force=True)  # force: an earlier import had set WARNING + bare format, hiding every INFO line
+# Same log also in data/app.log (2 MB x 3 files) so a run can be checked after the window closed
+try:
+    from logging.handlers import RotatingFileHandler
+    _log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "app.log")
+    os.makedirs(os.path.dirname(_log_path), exist_ok=True)
+    _fh = RotatingFileHandler(_log_path, maxBytes=2 * 1024 * 1024, backupCount=3, encoding="utf-8")
+    _fh.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
+    logging.getLogger().addHandler(_fh)
+except OSError:
+    pass
 logger = logging.getLogger(__name__)
 
 app = FastAPI(
