@@ -697,11 +697,26 @@ def _get_ocr_reader(lang="Japanese"):
             return _OCR_READER_EN
 
 def _load_manga_onnx():
-    """MangaOCR on ONNX Runtime (no torch); GPU = the ORT provider (DirectML / CUDA)."""
+    """MangaOCR on ONNX Runtime (no torch); GPU = the ORT provider (DirectML / CUDA).
+    If the GPU load or first run fails (DirectML cannot run every model: LaMa fails there),
+    MangaOCR moves to CPU for the session instead of being lost."""
+    global _MANGA_OCR_INSTANCE
+    gpu = _ort_gpu_provider() if _device_for("manga_ocr") == "gpu" else None
+    if gpu:
+        try:
+            _load_manga_onnx_on([gpu, "CPUExecutionProvider"], gpu=True)
+            return
+        except Exception as e:
+            logger.warning(f"[MangaOCR] ONNX on {gpu} failed ({e}); using CPU")
+            _MANGA_OCR_INSTANCE = None
+            with _PLACEMENT_LOCK:
+                _PLACEMENT["manga_ocr"] = "cpu"
+    _load_manga_onnx_on(["CPUExecutionProvider"], gpu=False)
+
+
+def _load_manga_onnx_on(providers, gpu: bool):
     global _MANGA_OCR_INSTANCE
     from core.manga_ocr_onnx import MangaOcrOnnx
-    gpu = _ort_gpu_provider() if _device_for("manga_ocr") == "gpu" else None
-    providers = [gpu, "CPUExecutionProvider"] if gpu else ["CPUExecutionProvider"]
 
     def _load_and_warm():
         global _MANGA_OCR_INSTANCE

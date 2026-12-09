@@ -48,3 +48,4 @@
 - test_manga_ocr_onnx.py — ONNX MangaOCR 規則、解碼、真模型
 - test_no_torch.py — 沒有 torch 也能啟動並用 ONNX
 - test_logging.py — INFO 等級 + data/app.log
+- test_manga_gpu_fallback.py — MangaOCR GPU 失敗改 CPU
