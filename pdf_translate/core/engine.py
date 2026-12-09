@@ -32,40 +32,21 @@ import os
 logger = logging.getLogger(__name__)
 
 # ── Turbovec LLM Configuration (Replaces Ollama) ──────────────────────────────
-TURBOVEC_API_URL = os.getenv("TURBOVEC_API_URL", "http://localhost:18088/v1/chat/completions")
 LLAMA_SERVER_DIRECT_URL = os.getenv("LLAMA_SERVER_URL", "http://127.0.0.1:18089/v1/chat/completions")
 TURBOVEC_MODEL = os.getenv("TURBOVEC_MODEL", "qwen3.5-4b")
 
 _LLAMA_KEY = None
 
 def _get_llama_api_key():
+    """Optional key for llama-server (env LLAMA_API_KEY); the local server runs without one."""
     global _LLAMA_KEY
     if _LLAMA_KEY is None:
-        key_env = os.getenv("LLAMA_API_KEY")
-        if key_env:
-            _LLAMA_KEY = key_env.strip()
-        else:
-            candidate_paths = [
-                os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))), "qwen_turbovec_rag", "app", "storage", "llama_api_key.txt"),
-                os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "..", "qwen_turbovec_rag", "app", "storage", "llama_api_key.txt"),
-            ] + ([os.path.join(os.environ["TURBOVEC_RAG_DIR"], "app", "storage", "llama_api_key.txt")]
-                 if os.getenv("TURBOVEC_RAG_DIR") else [])
-            for p in candidate_paths:
-                p_norm = os.path.normpath(p)
-                if os.path.exists(p_norm):
-                    try:
-                        with open(p_norm, "r", encoding="utf-8") as f:
-                            _LLAMA_KEY = f.read().strip()
-                            if _LLAMA_KEY:
-                                break
-                    except Exception:
-                        pass
-    return _LLAMA_KEY
+        _LLAMA_KEY = (os.getenv("LLAMA_API_KEY") or "").strip()
+    return _LLAMA_KEY or None
 
 _LAST_LAUNCH = {"t": 0.0}
-# Context cap for a llama-server that THIS app starts (qwen_turbovec_rag reads LLM_MAX_CTX).
-# Translation needs ~5k (36-line batch prompt + 2656-token answer); 8k leaves the rest of the
-# 4 GB card to OCR / LaMa. A server the RAG app already started keeps its own (red-line) ctx.
+# Context of the llama-server this app starts (core/llama_local.py). Translation needs ~5k
+# (36-line batch prompt + 2656-token answer); 8k leaves the rest of the 4 GB card to OCR / LaMa.
 PDF_LLM_MAX_CTX = max(4096, int(os.getenv("PDF_LLM_MAX_CTX", "8192")))
 LAUNCH_COOLDOWN_S = 180.0   # after a launch, never launch again for this long (model load ~10-60 s)
 
@@ -113,14 +94,6 @@ LLM_EVICT_TOLERANCE_MB = 200
 LLAMA_SERVER_IMAGES = ("llama-server.exe",)
 
 
-def _rag_dirs():
-    here = os.path.abspath(__file__)
-    return [
-        os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(here)))), "qwen_turbovec_rag"),
-        os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(here))), "..", "qwen_turbovec_rag"),
-    ] + ([os.environ["TURBOVEC_RAG_DIR"]] if os.getenv("TURBOVEC_RAG_DIR") else [])
-
-
 def _gpu_used_mb():
     import subprocess
     try:
@@ -131,48 +104,47 @@ def _gpu_used_mb():
         return None
 
 
+_LLM_VRAM_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "llm_vram_best.json")
+
+
 def _llm_expected_mb():
-    """VRAM the LLM uses when fully resident: env LLM_EXPECTED_VRAM_MB, else the launcher's own
-    measurement (qwen_turbovec_rag/app/storage/ctx_calibration.json, Qwen 3.5 4B entry)."""
+    """VRAM in use when the LLM is fully resident: env LLM_EXPECTED_VRAM_MB, else what
+    record_llm_vram() measured right after the last fresh launch of the same server setup."""
     env = os.getenv("LLM_EXPECTED_VRAM_MB")
     if env:
         return int(env)
     import json
-    for d in _rag_dirs():
-        f = os.path.join(d, "app", "storage", "ctx_calibration.json")
-        if os.path.exists(f):
-            try:
-                cal = json.load(open(f, encoding="utf-8"))
-                vals = [v.get("measured_used_mb") for k, v in cal.items()
-                        if k.startswith("docker.io/ai/qwen3.5:4b") and "|ub512|" in k and v.get("measured_used_mb")]
-                if vals:
-                    return _remember_llm_best(int(vals[0]))
-            except Exception:
-                pass
-    return _remember_llm_best(None)
-
-
-_LLM_BEST_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "llm_vram_best.json")
-
-
-def _remember_llm_best(mb):
-    """The launcher overwrites its measurement on every start, also after a start that was
-    already partly evicted (measured 2317 MB vs 3184 MB fully resident). Keep the best value
-    ever seen so the eviction check keeps working (B29)."""
-    import json
-    best = None
     try:
-        best = int(json.load(open(_LLM_BEST_FILE, encoding="utf-8")).get("best_mb") or 0) or None
+        data = json.load(open(_LLM_VRAM_FILE, encoding="utf-8"))
+    except Exception:
+        return None
+    from core import llama_local
+    if data.get("key") != llama_local.config_key(PDF_LLM_MAX_CTX):
+        return None          # model / ctx / KV type changed: old number is meaningless
+    return int(data.get("used_mb") or 0) or None
+
+
+def record_llm_vram(used_mb=None):
+    """Store total VRAM in use right after a fresh llama-server start (nothing evicted yet).
+    The eviction check (B29) compares against this number."""
+    used = _gpu_used_mb() if used_mb is None else used_mb
+    if not used:
+        return None
+    # Keep the LOWEST value of fresh starts: a restart while LaMa / OCR sits on the GPU reads
+    # too high, which would make every later check think the LLM was evicted.
+    prev = _llm_expected_mb() if not os.getenv("LLM_EXPECTED_VRAM_MB") else None
+    if prev and prev < used:
+        return prev
+    import json
+    from core import llama_local
+    try:
+        os.makedirs(os.path.dirname(_LLM_VRAM_FILE), exist_ok=True)
+        json.dump({"key": llama_local.config_key(PDF_LLM_MAX_CTX), "used_mb": int(used)},
+                  open(_LLM_VRAM_FILE, "w", encoding="utf-8"))
     except Exception:
         pass
-    if mb and (best is None or mb > best):
-        best = mb
-        try:
-            os.makedirs(os.path.dirname(_LLM_BEST_FILE), exist_ok=True)
-            json.dump({"best_mb": best}, open(_LLM_BEST_FILE, "w", encoding="utf-8"))
-        except Exception:
-            pass
-    return best
+    logger.info(f"[llama.cpp] fully resident VRAM recorded: {used} MB")
+    return int(used)
 
 
 def llm_vram_evicted(used_mb=None, expected_mb=None) -> bool:
@@ -192,9 +164,11 @@ def restart_llm_if_evicted() -> bool:
     used, exp = _gpu_used_mb(), _llm_expected_mb()
     logger.warning(f"[Turbovec LLM] VRAM in use {used} MB < LLM needs {exp} MB: model memory was evicted "
                    f"to system RAM (slow). Restarting llama-server to bring it back into VRAM (B29).")
+    from core import llama_local
+    llama_local.note_stop()
     try:
         if os.name == "nt":
-            # llama-server.exe is started by core/llama_local.py or qwen_turbovec_rag (B31).
+            # llama-server.exe is started by core/llama_local.py (B31).
             for image in LLAMA_SERVER_IMAGES:
                 subprocess.run(["taskkill", "/F", "/IM", image], capture_output=True, timeout=15)
         else:
@@ -231,18 +205,16 @@ def llm_available(max_wait_seconds: int = 20) -> bool:
 
 def ensure_turbovec_llm_ready(auto_launch: bool = True, max_wait_seconds: int = 25) -> bool:
     """
-    Checks if Turbovec LLM (port 18089 direct or 18088 gateway) is active and pre-warmed.
-    If not running and auto_launch=True, starts llm_launcher.py in the background and waits until healthy.
+    Checks if the local llama-server (port 18089) is up. If not and auto_launch=True, starts it
+    from llama/ + models/ (core/llama_local.py) and waits until healthy.
     """
     # 1. Quick probe
-    for probe_url in ["http://127.0.0.1:18089/health", "http://127.0.0.1:18088/health"]:
-        try:
-            r = httpx.get(probe_url, timeout=1.5)
-            if r.status_code == 200:
-                logger.info(f"⚡ [Turbovec LLM] Engine already running and healthy ({probe_url}).")
-                return True
-        except Exception:
-            pass
+    try:
+        if httpx.get("http://127.0.0.1:18089/health", timeout=1.5).status_code == 200:
+            logger.info("⚡ [llama.cpp] already running and healthy.")
+            return True
+    except Exception:
+        pass
 
     if not auto_launch:
         return False
@@ -251,55 +223,19 @@ def ensure_turbovec_llm_ready(auto_launch: bool = True, max_wait_seconds: int = 
     # running, ~3.3 GB RAM each). A busy or still-loading server can miss the 1.5 s /health
     # probe but still owns the port -> wait for it instead of launching another one.
     if _port_open(18089) or _llama_server_running() or time.time() - _LAST_LAUNCH["t"] < LAUNCH_COOLDOWN_S:
-        logger.info("⚡ [Turbovec LLM] llama-server already present (port bound / process / recent launch): "
+        logger.info("⚡ [llama.cpp] llama-server already present (port bound / process / recent launch): "
                     "waiting for it instead of launching another.")
         return _wait_health(max_wait_seconds)
 
-    # 2a. Project-local llama.cpp (llama/ + models/*.gguf): start llama-server directly
+    # 2. Start llama-server from llama/ + models/*.gguf
     from core import llama_local
-    if llama_local.launch(PDF_LLM_MAX_CTX, os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                                         "..", "data", "llama-server.log")):
-        _LAST_LAUNCH["t"] = time.time()
-        max_wait_seconds = max(max_wait_seconds, 90)   # first load from disk can take ~60 s
-        rag_dir = "local"
-    else:
-        rag_dir = None
-
-    # 2b. Fallback: llm_launcher.py in qwen_turbovec_rag
-    candidate_dirs = [] if rag_dir else _rag_dirs()
-    for d in candidate_dirs:
-        norm_d = os.path.normpath(d)
-        if os.path.exists(os.path.join(norm_d, "app", "llm_launcher.py")):
-            rag_dir = norm_d
-            break
-
-    if not rag_dir:
-        logger.warning("⚡ [Turbovec LLM] no llama-server/model in llama/ + models/ and no qwen_turbovec_rag; "
-                       "cannot auto-launch LLM (Google is used instead).")
+    if not llama_local.launch(PDF_LLM_MAX_CTX, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                             "..", "data", "llama-server.log")):
+        logger.warning("⚡ [llama.cpp] no llama-server / model in llama/ + models/ (run setup_llama.ps1): "
+                       "Google is used instead.")
         return False
-
-    if rag_dir != "local":
-        logger.info(f"⚡ [Turbovec LLM] Starting local Qwen 3.5 4B model via {rag_dir} (ctx <= {PDF_LLM_MAX_CTX})...")
-        _LAST_LAUNCH["t"] = time.time()
-        import subprocess
-        cmd = [sys.executable, os.path.join("app", "llm_launcher.py"), "--model", "1"]
-        try:
-            CREATE_NEW_PROCESS_GROUP = 0x00000200
-            DETACHED_PROCESS = 0x00000008
-            subprocess.Popen(
-                cmd,
-                cwd=rag_dir,
-                # LLM_NO_MMAP: weights go to VRAM without a ~2.6 GB memory-mapped copy in RAM
-                env={**os.environ, "LLM_MAX_CTX": str(PDF_LLM_MAX_CTX), "LLM_NO_MMAP": "1"},
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
-                close_fds=True
-            )
-        except Exception as e:
-            logger.warning(f"⚡ [Turbovec LLM] Failed spawning llm_launcher.py: {e}")
-            return False
+    _LAST_LAUNCH["t"] = time.time()
+    max_wait_seconds = max(max_wait_seconds, 90)   # first load from disk can take ~60 s
 
     # 3. Wait until port 18089 responds to /health
     start_t = time.time()
@@ -308,23 +244,21 @@ def ensure_turbovec_llm_ready(auto_launch: bool = True, max_wait_seconds: int = 
         try:
             r = httpx.get("http://127.0.0.1:18089/health", timeout=1.5)
             if r.status_code == 200:
-                elapsed = time.time() - start_t
-                logger.info(f"✔ [Turbovec LLM] Engine booted and responsive in {elapsed:.1f}s!")
-                # Send warm-up inference request
+                logger.info(f"✔ [llama.cpp] ready in {time.time() - start_t:.1f}s")
                 try:
                     _call_turbovec_llm({
                         "model": TURBOVEC_MODEL,
                         "messages": [{"role": "user", "content": "1"}],
                         "max_tokens": 2
                     }, timeout=5.0)
-                    logger.info("✔ [Turbovec LLM] Pre-warm inference successful!")
                 except Exception:
                     pass
+                record_llm_vram()      # fresh start = fully resident: baseline for B29
                 return True
         except Exception:
             continue
 
-    logger.warning(f"⚠️ [Turbovec LLM] Engine did not become healthy within {max_wait_seconds}s.")
+    logger.warning(f"⚠️ [llama.cpp] not healthy within {max_wait_seconds}s (see data/llama-server.log).")
     return False
 
 # ── Per-batch timing breakdown (where does translation time go?) ─────────────
@@ -433,7 +367,7 @@ def _is_timeout(e: BaseException) -> bool:
 
 def _call_turbovec_llm_raw(payload: dict, timeout: float = 15.0):
     """
-    Calls Turbovec OpenAI-compatible API endpoint (direct llama-server 18089 or Turbovec gateway 18088).
+    Calls the local llama-server OpenAI-compatible endpoint (port 18089).
     Streams the response (see _stream_chat) so a timeout really frees the single server slot.
     Retries only connection-level failures; timeouts and HTTP 400 are returned immediately.
     """
@@ -448,8 +382,7 @@ def _call_turbovec_llm_raw(payload: dict, timeout: float = 15.0):
     if key:
         headers["Authorization"] = f"Bearer {key}"
 
-    # Prioritize 18089 direct llama-server for speed, fallback to 18088 gateway
-    endpoints = [LLAMA_SERVER_DIRECT_URL, TURBOVEC_API_URL]
+    endpoints = [LLAMA_SERVER_DIRECT_URL]
 
     last_err = None
     for attempt in range(1, 4):

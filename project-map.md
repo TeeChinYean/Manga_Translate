@@ -9,6 +9,7 @@ flowchart LR
   subgraph API["API (main.py)"]
     MAIN["FastAPI app<br/>pdf_translate/main.py"]
     UI["網頁介面<br/>templates/index.html"]
+    AUTH["登入<br/>core/auth.py"]
   end
   subgraph Pipeline["流程"]
     PIPE["core/pipeline.py"]
@@ -33,7 +34,7 @@ flowchart LR
   end
   BAT --> MAIN
   SETUP -.-> LL
-  MAIN --> UI
+  MAIN --> UI & AUTH
   MAIN --> ENG & EXT & REN & DOC & TC & FON & HW & GPU & ASYNC
   PIPE --> ENG & EXT & REN & GPU
   ENG --> LL & LT
@@ -47,7 +48,8 @@ flowchart LR
 | Feature / Function | Related files |
 |---|---|
 | 本地 LLM 啟動 (llama.cpp) | core/llama_local.py, core/engine.py, setup_llama.ps1 |
-| 網頁託管 / 區網 | pdf_translate/main.py (HOST/PORT), start_web_app.bat, start_web_app.ps1 |
+| 網頁託管 / 區網 / 登入 | pdf_translate/main.py (HOST/PORT), core/auth.py, start_web_app.bat, start_web_app.ps1 |
+| MTP / KV cache / 顯存檢查 | core/llama_local.py, core/engine.py |
 | 翻譯 | core/engine.py, core/local_translator.py, core/text_check.py |
 | 擷取 / OCR | core/extractor.py, core/manga_worker.py |
 | 消字 / 排版 | core/renderer.py, core/lama_worker.py, core/fonts.py |

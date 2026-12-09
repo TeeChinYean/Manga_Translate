@@ -5,14 +5,17 @@
 #   powershell -ExecutionPolicy Bypass -File setup_llama.ps1                 # NVIDIA (CUDA 12)
 #   powershell -ExecutionPolicy Bypass -File setup_llama.ps1 -Backend vulkan # AMD / Intel GPU
 #   powershell -ExecutionPolicy Bypass -File setup_llama.ps1 -Backend cpu
+#   ... -Mtp                                                                 # model with MTP head (faster, auto-used)
 #   ... -Repo unsloth/Qwen3.5-4B-GGUF -Quant Q4_K_M                          # other model / quant
 # ==============================================================================
 param(
     [ValidateSet("cuda", "vulkan", "cpu")]
     [string]$Backend = "cuda",
     [string]$Repo = "unsloth/Qwen3.5-4B-GGUF",
-    [string]$Quant = "Q4_K_M"
+    [string]$Quant = "Q4_K_M",
+    [switch]$Mtp
 )
+if ($Mtp -and -not $PSBoundParameters.ContainsKey("Repo")) { $Repo = "prithivMLmods/Qwen3.5-4B-MTP-GGUF" }
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"   # Invoke-WebRequest is 10x faster without the progress bar
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -48,7 +51,7 @@ if ($exe) {
 }
 
 # --- 2. GGUF model -----------------------------------------------------------
-$gguf = Get-ChildItem -Path $ModelDir -Filter "*.gguf" -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch "mmproj" } | Select-Object -First 1
+$gguf = Get-ChildItem -Path $ModelDir -Filter "*.gguf" -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch "mmproj" -and (-not $Mtp -or $_.Name -match "mtp") } | Select-Object -First 1
 if ($gguf) {
     Write-Host "[2/2] Model already present: $($gguf.Name)" -ForegroundColor Green
 } else {
@@ -56,7 +59,10 @@ if ($gguf) {
     $info = Invoke-RestMethod "https://huggingface.co/api/models/$Repo"
     $file = $info.siblings.rfilename | Where-Object { $_ -match "$Quant\.gguf$" -and $_ -notmatch "mmproj" } | Select-Object -First 1
     if (-not $file) { throw "No *$Quant.gguf in $Repo. Files: $($info.siblings.rfilename -join ', ')" }
-    $out = Join-Path $ModelDir (Split-Path $file -Leaf)
+    $leaf = Split-Path $file -Leaf
+    # "MTP" in the name: the app picks this model first and turns MTP on when the file has MTP layers
+    if ($Mtp -and $leaf -notmatch "mtp") { $leaf = $leaf -replace "\.gguf$", "-MTP.gguf" }
+    $out = Join-Path $ModelDir $leaf
     Write-Host "      downloading $file (about 3 GB, takes a while)..."
     Invoke-WebRequest "https://huggingface.co/$Repo/resolve/main/$file" -OutFile "$out.part"
     Move-Item "$out.part" $out -Force

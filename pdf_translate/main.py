@@ -88,6 +88,9 @@ app = FastAPI(
     version="1.0.0"
 )
 
+from core import auth as _auth
+_auth.install(app)   # APP_PASSWORD set -> browser login required (LAN hosting)
+
 # Directories setup — resolved relative to this script's location (cross-platform)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 UPLOAD_DIR = os.path.join(BASE_DIR, "data", "uploads")
@@ -1853,7 +1856,8 @@ async def download_translated_file(filename: str):
         raise HTTPException(status_code=404, detail="Requested file not found on disk.")
 
 
-# HOST=0.0.0.0 makes the web UI reachable from other devices on the LAN (no login!)
+# HOST=0.0.0.0 makes the web UI reachable from other devices on the LAN (login: APP_PASSWORD,
+# generated at start when not set)
 HOST = os.getenv("HOST", "127.0.0.1")
 PORT = int(os.getenv("PORT", "8000"))
 
@@ -1871,6 +1875,16 @@ if __name__ == "__main__":
                     time.sleep(0.5)
     except Exception:
         pass
+
+    if HOST not in ("127.0.0.1", "localhost") and not _auth.password():
+        # Reachable from the network: never without a password
+        import secrets
+        os.environ["APP_PASSWORD"] = secrets.token_urlsafe(6)
+    if _auth.password() and HOST not in ("127.0.0.1", "localhost"):
+        print("=" * 56)
+        print(f"  LAN login: any user name, password = {_auth.password()}")
+        print("  (set APP_PASSWORD to choose your own)")
+        print("=" * 56, flush=True)
 
     import uvicorn
     uvicorn.run(app, host=HOST, port=PORT)

@@ -13,8 +13,9 @@
 - templates/index.html — 網頁介面
 
 **pdf_translate/core/**
-- llama_local.py — find_llama_server, find_model, build_cmd, launch
-- engine.py — ensure_turbovec_llm_ready, llm_available, restart_llm_if_evicted, _call_turbovec_llm_raw …
+- llama_local.py — find_llama_server, find_model, gguf_nextn_layers, mtp_wanted, kv_args, build_cmd, config_key, launch, note_stop
+- auth.py — password, check_header, install
+- engine.py — ensure_turbovec_llm_ready, llm_available, restart_llm_if_evicted, record_llm_vram, _call_turbovec_llm_raw …
 - pipeline.py — run_pipeline, cancel_task
 - async_stages.py — run_three_stage_pipeline, PipelineCancelled
 - extractor.py — prepare_extract_devices, OCR / 偵測函式
@@ -34,3 +35,7 @@
 - test_engine_launch.py — engine 自動啟動假 llama-server，檢查 enable_thinking=False
 - test_hosting.py — HOST/PORT、無 Docker 預設
 - test_setup_llama.py — 下載腳本的 release 掃描與檔名比對
+- test_mtp.py — GGUF MTP 偵測、MTP 參數、失敗改不帶 MTP
+- test_vram_record.py — 顯存基準 (B29) 記錄
+- test_auth.py — 區網登入
+- gguf_fixture.py — 產生測試用小 GGUF

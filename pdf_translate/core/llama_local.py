@@ -1,23 +1,35 @@
-"""Start llama.cpp's llama-server directly (no Docker, no qwen_turbovec_rag).
+"""Start llama.cpp's llama-server directly (no Docker).
 
 Looks for:
   binary : env LLAMA_SERVER_BIN, else <repo>/llama/**/llama-server(.exe), else PATH
-  model  : env LLAMA_MODEL_PATH, else the first *.gguf in <repo>/models/ (mmproj files skipped)
-KV cache is 8-bit (q8_0) by default; env LLAMA_KV_TYPE=f16 turns it off.
-Extra server flags can be added with env LLAMA_ARGS.
+  model  : env LLAMA_MODEL_PATH, else <repo>/models/*.gguf (an MTP model first, mmproj skipped)
+Env:
+  LLAMA_KV_TYPE  q8_0 (default) 8-bit KV cache; f16 = llama.cpp default
+  LLAMA_MTP      auto (default: on when the GGUF has MTP/NextN layers) | 1 | 0
+  LLAMA_ARGS     extra llama-server flags
+If the server dies while starting with MTP on, it is started again once without MTP.
 """
 import glob
 import logging
 import os
 import shlex
 import shutil
+import struct
 import subprocess
+import threading
 
 logger = logging.getLogger(__name__)
 
 REPO_DIR = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 LLAMA_PORT = 18089
 EXE = "llama-server.exe" if os.name == "nt" else "llama-server"
+MTP_FALLBACK_WINDOW_S = 180     # an exit within this time after start counts as "failed to start"
+_STOPPED_ON_PURPOSE = {"n": 0}  # bumped by note_stop(): a kill is not a failed MTP start
+
+
+def note_stop():
+    """Call before killing llama-server on purpose (B29 restart) so no MTP fallback is started."""
+    _STOPPED_ON_PURPOSE["n"] += 1
 
 
 def find_llama_server(repo_dir: str = REPO_DIR):
@@ -36,7 +48,58 @@ def find_model(repo_dir: str = REPO_DIR):
         return env if os.path.isfile(env) else None
     hits = [p for p in sorted(glob.glob(os.path.join(repo_dir, "models", "*.gguf")))
             if "mmproj" not in os.path.basename(p).lower()]
+    hits.sort(key=lambda p: "mtp" not in os.path.basename(p).lower())   # MTP model first
     return hits[0] if hits else None
+
+
+# ── GGUF metadata (only the key/value header is read) ─────────────────────────
+_SCALAR = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
+
+
+def _read_value(f, vtype):
+    if vtype in _SCALAR:
+        fmt = _SCALAR[vtype]
+        return struct.unpack(fmt, f.read(struct.calcsize(fmt)))[0]
+    if vtype == 8:                                   # string
+        n = struct.unpack("<Q", f.read(8))[0]
+        return f.read(n).decode("utf-8", "replace")
+    if vtype == 9:                                   # array: skip items, keep nothing
+        itype, n = struct.unpack("<IQ", f.read(12))
+        if itype in _SCALAR:
+            f.seek(n * struct.calcsize(_SCALAR[itype]), 1)
+        else:
+            for _ in range(n):
+                _read_value(f, itype)
+        return None
+    raise ValueError(f"unknown GGUF value type {vtype}")
+
+
+def gguf_nextn_layers(path: str) -> int:
+    """Number of MTP (NextN) layers in a GGUF (key '<arch>.nextn_predict_layers'); 0 if none/unreadable."""
+    try:
+        with open(path, "rb") as f:
+            if f.read(4) != b"GGUF":
+                return 0
+            _version, _tensors, n_kv = struct.unpack("<IQQ", f.read(20))
+            for _ in range(n_kv):
+                klen = struct.unpack("<Q", f.read(8))[0]
+                key = f.read(klen).decode("utf-8", "replace")
+                vtype = struct.unpack("<I", f.read(4))[0]
+                val = _read_value(f, vtype)
+                if key.endswith(".nextn_predict_layers"):
+                    return int(val or 0)
+    except Exception as e:
+        logger.debug(f"[llama.cpp] GGUF read failed for {path}: {e}")
+    return 0
+
+
+def mtp_wanted(model: str) -> bool:
+    mode = os.getenv("LLAMA_MTP", "auto").strip().lower()
+    if mode in ("0", "off", "false", "no"):
+        return False
+    if mode in ("1", "on", "true", "yes"):
+        return True
+    return gguf_nextn_layers(model) > 0
 
 
 def kv_args(kv_type: str):
@@ -48,7 +111,7 @@ def kv_args(kv_type: str):
 
 
 def build_cmd(binary: str, model: str, ctx: int, cpu_only: bool = False, extra: str = "",
-              kv_type: str = "q8_0"):
+              kv_type: str = "q8_0", mtp: bool = False):
     cmd = [binary, "-m", model,
            "--host", "127.0.0.1", "--port", str(LLAMA_PORT),
            "-c", str(ctx),
@@ -56,28 +119,71 @@ def build_cmd(binary: str, model: str, ctx: int, cpu_only: bool = False, extra: 
            "-ngl", "0" if cpu_only else "99",
            "--no-mmap"]                      # weights go to VRAM without a mapped RAM copy
     cmd += kv_args(kv_type)
+    if mtp:
+        cmd += ["--spec-type", "draft-mtp"]  # speculative decoding with the model's own MTP head
     if extra:
         cmd += shlex.split(extra, posix=os.name != "nt")
     return cmd
 
 
-def launch(ctx: int, log_path: str) -> bool:
+def _cpu_only() -> bool:
+    return os.getenv("CPU_ONLY", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def config_key(ctx: int) -> str:
+    """Identifies the server setup; a VRAM measurement is only valid for the same key."""
+    model = find_model() or ""
+    return "|".join([os.path.basename(model), str(ctx), os.getenv("LLAMA_KV_TYPE", "q8_0"),
+                     "mtp" if model and mtp_wanted(model) else "nomtp", "cpu" if _cpu_only() else "gpu"])
+
+
+def _spawn(cmd, log_path):
+    flags = 0x00000200 | 0x00000008 if os.name == "nt" else 0   # new process group | detached
+    log = open(log_path, "ab")
+    try:
+        return subprocess.Popen(cmd, cwd=os.path.dirname(cmd[0]) or None, stdin=subprocess.DEVNULL,
+                                stdout=log, stderr=log, creationflags=flags, close_fds=True)
+    finally:
+        log.close()
+
+
+def _mtp_fallback(proc, cmd_no_mtp, log_path, window_s):
+    """If the MTP server exits while starting, start it again without MTP (once)."""
+    stops = _STOPPED_ON_PURPOSE["n"]
+    try:
+        code = proc.wait(timeout=window_s)
+    except subprocess.TimeoutExpired:
+        return
+    if _STOPPED_ON_PURPOSE["n"] != stops:
+        return                              # killed by this app (restart), not a failed start
+    logger.warning(f"[llama.cpp] server with MTP exited (code {code}) while starting: "
+                   f"restarting without MTP (set LLAMA_MTP=0 to skip MTP)")
+    try:
+        _spawn(cmd_no_mtp, log_path)
+    except Exception as e:
+        logger.warning(f"[llama.cpp] restart without MTP failed: {e}")
+
+
+def launch(ctx: int, log_path: str, fallback_window_s: float = MTP_FALLBACK_WINDOW_S) -> bool:
     """Start llama-server in the background. Returns False when binary or model is missing."""
     binary, model = find_llama_server(), find_model()
     if not binary or not model:
         logger.warning(f"[llama.cpp] not started: llama-server={binary or 'NOT FOUND'}, "
                        f"model={model or 'NOT FOUND'} (run setup_llama.ps1)")
         return False
-    cmd = build_cmd(binary, model, ctx, cpu_only=os.getenv("CPU_ONLY", "").strip().lower() in ("1", "true", "yes", "on"),
-                    extra=os.getenv("LLAMA_ARGS", ""), kv_type=os.getenv("LLAMA_KV_TYPE", "q8_0"))
+    mtp = mtp_wanted(model)
+    args = dict(cpu_only=_cpu_only(), extra=os.getenv("LLAMA_ARGS", ""),
+                kv_type=os.getenv("LLAMA_KV_TYPE", "q8_0"))
+    cmd = build_cmd(binary, model, ctx, mtp=mtp, **args)
     logger.info(f"[llama.cpp] starting: {' '.join(cmd)}  (log: {log_path})")
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
-    flags = 0x00000200 | 0x00000008 if os.name == "nt" else 0   # new process group | detached
     try:
-        with open(log_path, "ab") as log:
-            subprocess.Popen(cmd, cwd=os.path.dirname(binary), stdin=subprocess.DEVNULL,
-                             stdout=log, stderr=log, creationflags=flags, close_fds=True)
+        proc = _spawn(cmd, log_path)
     except Exception as e:
         logger.warning(f"[llama.cpp] failed to start: {e}")
         return False
+    if mtp:
+        threading.Thread(target=_mtp_fallback, daemon=True,
+                         args=(proc, build_cmd(binary, model, ctx, mtp=False, **args), log_path,
+                               fallback_window_s)).start()
     return True

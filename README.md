@@ -127,26 +127,18 @@ flowchart TD
 
 需要自己去下载 qwen3.5:4b, MangaOCR, EasyOCR, LaMa，以及运行本地 Qwen 用的 **llama-server.exe**（见下方「下载 llama-server.exe」）。
 
-### 最快方式：一键下载 llama.cpp + 模型（不需要 Docker）
+### 本地 Qwen：一键下载 llama.cpp + 模型（不需要 Docker）
 ```powershell
 powershell -ExecutionPolicy Bypass -File setup_llama.ps1            # NVIDIA；AMD/Intel 加 -Backend vulkan
+powershell -ExecutionPolicy Bypass -File setup_llama.ps1 -Mtp       # 可选：带 MTP 头的模型（推测解码，可能更快）
 start_web_app.bat                                                    # 只有本机
 start_web_app.bat auto lan                                           # 局域网其他设备也能打开 http://<本机IP>:8000
 ```
-`setup_llama.ps1` 把 llama-server 放进 `llama/`、Qwen 3.5 4B GGUF 放进 `models/`，后端会自己启动它（端口 18089），不再需要 `qwen_turbovec_rag`。
-
-### 下载 llama-server.exe（本地 Qwen 翻译必需）
-本地 Qwen 由 [llama.cpp](https://github.com/ggml-org/llama.cpp) 的 `llama-server.exe` 运行（端口 `127.0.0.1:18089`），本项目**不附带**这个程序，需要自己下载：
-
-1. 打开 [llama.cpp Releases](https://github.com/ggml-org/llama.cpp/releases)，下载 Windows 版：
-   - NVIDIA 显卡：`llama-<版本>-bin-win-cuda-12.x-x64.zip`，以及同版本的 `cudart-llama-bin-win-cuda-12.x-x64.zip`（CUDA 运行库）
-   - 其他显卡：`llama-<版本>-bin-win-vulkan-x64.zip`
-2. 解压到 `qwen_turbovec_rag/models/llama-cuda/bin/`（Vulkan 版放 `models/llama-vulkan/bin/`），确认里面有 `llama-server.exe`；CUDA 版还要有 `cudart64_12.dll`、`cublas64_12.dll`。
-3. `qwen_turbovec_rag` 文件夹放在本项目的同级目录（或用环境变量 `TURBOVEC_RAG_DIR` 指定路径），启动时会自动拉起 llama-server。
-
-不下载也能用：检测不到本地 LLM 时会自动改用 Google 翻译。
-
-> 显存提示：本项目自动启动 llama-server 时把上下文限制为 8192（环境变量 `PDF_LLM_MAX_CTX` 可改），剩下的显存留给 LaMa / OCR。如果 llama-server 已经由 `qwen_turbovec_rag` 先启动，就沿用它的上下文（默认用 `--fit` 把显存加到只剩约 200 MB）；想用 8k，先关掉它再启动本项目。需要较新的 `qwen_turbovec_rag`（支持 `LLM_MAX_CTX`），旧版会忽略这个限制。
+- `setup_llama.ps1` 把 llama-server 放进 `llama/`、Qwen 3.5 4B GGUF 放进 `models/`；后端自己启动它（端口 18089，上下文 8192，KV cache 8-bit）。
+- 模型文件带 MTP 层时自动开 MTP（`LLAMA_MTP=0` 关掉）；带 MTP 启动失败会自动改成不带 MTP 再启动一次。
+- `lan` 模式需要登录：任意用户名，密码显示在窗口里（或用环境变量 `APP_PASSWORD` 自己设定）。
+- 不下载也能用：检测不到本地 LLM 时会自动改用 Google 翻译。
+- llama-server 的日志：`pdf_translate/data/llama-server.log`。
 
 ### 1. 安装环境
 电脑需要先装好 Python 3.10+，拉取项目并安装依赖：

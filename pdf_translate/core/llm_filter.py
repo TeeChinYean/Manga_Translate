@@ -13,7 +13,7 @@ class LLMTextPreprocessor:
     1. Correct OCR typos/broken words.
     2. Classify blocks as Sound Effects (SFX) or dialogue.
     """
-    def __init__(self, api_base="http://localhost:18088/v1", model_name="qwen3.5-4b"):
+    def __init__(self, api_base="http://localhost:18089/v1", model_name="qwen3.5-4b"):
         self.api_base = api_base.rstrip("/")
         self.model_name = model_name
         self.client = httpx.Client(timeout=90.0)
