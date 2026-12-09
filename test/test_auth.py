@@ -16,6 +16,16 @@ class CheckHeaderTests(unittest.TestCase):
     def test_no_password_allows_all(self):
         self.assertTrue(auth.check_header("", ""))
 
+    def test_any_user_name(self):
+        for user in ("", "漫畫", "x y"):
+            for enc in ("utf-8", "gbk"):
+                try:
+                    raw = user.encode(enc) + b":s3cret"
+                except UnicodeEncodeError:
+                    continue
+                hdr = "Basic " + base64.b64encode(raw).decode()
+                self.assertTrue(auth.check_header(hdr, "s3cret"), (user, enc))
+
     def test_right_and_wrong(self):
         self.assertTrue(auth.check_header(basic("s3cret"), "s3cret"))
         self.assertFalse(auth.check_header(basic("nope"), "s3cret"))

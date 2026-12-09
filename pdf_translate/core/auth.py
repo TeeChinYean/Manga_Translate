@@ -19,11 +19,13 @@ def check_header(auth_header: str, expected: str) -> bool:
     if not auth_header or not auth_header.lower().startswith("basic "):
         return False
     try:
-        decoded = base64.b64decode(auth_header[6:].strip()).decode("utf-8")
+        raw = base64.b64decode(auth_header[6:].strip())
     except Exception:
         return False
-    _, _, given = decoded.partition(":")
-    return secrets.compare_digest(given.encode(), expected.encode())
+    # Work on bytes: browsers send a Chinese / empty user name as UTF-8 or Latin-1; only the
+    # password after the first ':' matters.
+    _, _, given = raw.partition(b":")
+    return secrets.compare_digest(given, expected.encode("utf-8"))
 
 
 def install(app):
