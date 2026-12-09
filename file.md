@@ -33,3 +33,4 @@
 - test_llama_local.py — llama-server 尋找 / 指令 / 啟動
 - test_engine_launch.py — engine 自動啟動假 llama-server，檢查 enable_thinking=False
 - test_hosting.py — HOST/PORT、無 Docker 預設
+- test_setup_llama.py — 下載腳本的 release 掃描與檔名比對
