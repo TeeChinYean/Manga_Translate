@@ -5,7 +5,7 @@
 | pdf_translate/main.py | FastAPI 伺服器、上傳 / 狀態 / 編輯 / 下載 API；LaMa 在 CPU 時用 stream 模式；下載檔被占用時背景重試刪除；`HOST`、`PORT` 控制綁定位址，非本機時一定要密碼 | auth, engine, extractor, renderer, document_skill, text_check, fonts, hardware, gpu_budget, async_stages |
 | core/engine.py | 翻譯主邏輯；檢查並自動啟動 LLM (port 18089)；請求預設關閉 Qwen 思考；啟動後量顯存，被擠掉時重啟 (B29) | llama_local, local_translator |
 | core/llama_local.py | 找 `llama/` 內的 llama-server 與 `models/*.gguf`，直接啟動 (無 Docker)，KV cache 預設 8-bit；讀 GGUF 判斷 MTP，MTP 啟動失敗自動改不帶 MTP；日誌寫到 data/llama-server.log | 被 engine 使用 |
-| core/manga_ocr_onnx.py | MangaOCR 用 ONNX Runtime 跑 (無 torch)：預設 int8 + greedy + no_repeat 3 (比 fp32 beam4 快約 4 倍)；int8 壞掉自動用 fp32 | 被 extractor 使用 |
+| core/manga_ocr_onnx.py | MangaOCR 用 ONNX Runtime 跑 (無 torch)：預設 int8 + greedy + no_repeat 3，解完的句子移出批次 (比 fp32 beam4 快約 8 倍)；int8 壞掉自動用 fp32 | 被 extractor 使用 |
 | core/auth.py | 區網登入 (HTTP Basic，APP_PASSWORD) | 被 main.py 使用 |
 | core/pipeline.py / async_stages.py | 擷取 → 翻譯 → 重繪 的流水線 | engine, extractor, renderer, gpu_budget |
 | core/extractor.py | 偵測氣泡 + OCR；優先 ONNX MangaOCR，沒偵測模型時用 EasyOCR 或 RapidOCR | manga_ocr_onnx, manga_worker, hardware |

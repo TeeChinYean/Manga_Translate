@@ -9,6 +9,7 @@ Model: data/models/manga-ocr-onnx/ (setup_models.ps1, from mayocream/manga-ocr-o
 Speed (50 Japanese crops, 2 CPU cores, test bench in Environment.md):
   fp32 beam4 49.7 s | fp32 greedy 21.6 s | int8 beam4 27.7 s | int8 greedy 12.1 s
   exact match 88% / 94% / 88% / 94%  -> default: int8 + greedy with no_repeat_ngram_size=3.
+  Greedy then drops finished rows from the batch: int8 greedy 12.9 s -> 6.5 s (same 94%).
 MANGA_OCR_BEAMS=4 restores the model's own beam search (num_beams=4, length_penalty=2.0).
 """
 import json
@@ -193,19 +194,27 @@ class MangaOcrOnnx:
         return out
 
     def _greedy(self, hidden):
+        """Greedy decoding. Finished rows leave the batch: the decoder has no KV cache and
+        re-reads the whole sequence every step, so a short line ("あ！") no longer pays for
+        the longest line of its batch."""
         n = hidden.shape[0]
+        seqs = [[] for _ in range(n)]
+        active = np.arange(n)
         ids = np.full((n, 1), self.start_id, dtype=np.int64)
-        done = np.zeros(n, dtype=bool)
         for _ in range(MAX_NEW_TOKENS):
-            logp = self._decode_step(ids, hidden)
+            logp = self._decode_step(ids, hidden[active])
             self._ban_repeats(ids, logp)
             nxt = logp.argmax(-1).astype(np.int64)
-            nxt[done] = self.pad_id
-            ids = np.concatenate([ids, nxt[:, None]], axis=1)
-            done |= nxt == self.eos_id
-            if done.all():
+            keep = []
+            for k, (row, tok) in enumerate(zip(active, nxt)):
+                seqs[row].append(int(tok))
+                if tok != self.eos_id:
+                    keep.append(k)
+            if not keep:
                 break
-        return [row[1:].tolist() for row in ids]
+            ids = np.concatenate([ids, nxt[:, None]], axis=1)[keep]
+            active = active[keep]
+        return seqs
 
     def batch(self, images) -> list:
         if not images:
