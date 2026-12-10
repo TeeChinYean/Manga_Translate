@@ -30,6 +30,7 @@ import warnings
 warnings.filterwarnings("ignore", category=UserWarning)
 warnings.filterwarnings("ignore", category=FutureWarning)
 import uuid
+import threading
 import json
 import asyncio
 import logging
@@ -167,12 +168,18 @@ if AUTO_GPU_MODE not in ("overlap", "serial", "stream"):
     AUTO_GPU_MODE = "overlap"
 
 
-def resolve_pipeline_mode(mode: str, n_pages: int) -> str:
+def resolve_pipeline_mode(mode: str, n_pages: int, lama_gpu=None) -> str:
     """User rule (2026-10-02): extraction and the LLM run at the same time, LaMa starts only
-    after the LLM is completely done. That is 'overlap' with hold_render_until_translate_done
-    always on. 'serial' and 'overlap_render' stay available as explicit choices;
-    everything else -> overlap."""
-    return mode if mode in ("serial", "overlap_render") else "overlap"
+    after the LLM is completely done ('overlap') -- because GPU LaMa next to the LLM overflowed
+    the 4 GB card (B28). With LaMa on the CPU (ONNX, no torch) that reason is gone, so the user
+    chose (2026-12-10) to render while extracting: 'stream'. 'serial', 'overlap' and
+    'overlap_render' stay available as explicit choices (UI / PIPELINE_MODE)."""
+    if mode in ("serial", "overlap", "overlap_render"):
+        return mode
+    if lama_gpu is None:
+        from core.renderer import lama_uses_gpu
+        lama_gpu = lama_uses_gpu()
+    return "overlap" if lama_gpu else "stream"
     
 DEFAULT_PIPELINE_MODE = os.getenv("PIPELINE_MODE", "auto")
 DEFAULT_CONTEXT_CHUNK = 12  # Japanese lines per LLM call in 'serial' mode
@@ -972,6 +979,14 @@ async def translation_worker():
                     # 'stream' : extract / translate / render all concurrently (original behaviour)
                     # 'overlap': extract + translate concurrently; when extraction ends, unload OCR,
                     #            then render concurrently with the remaining translation
+                    from core.renderer import set_extracting
+
+                    async def extraction_done():
+                        set_extracting(False)          # LaMa may use every core again
+                        if pipeline_mode in OVERLAP_MODES:
+                            await unload_ocr_models()
+
+                    set_extracting(pipeline_mode == "stream")
                     await run_three_stage_pipeline(
                         extracted_pages(),
                         translate_page,
@@ -979,7 +994,7 @@ async def translation_worker():
                         is_cancelled=lambda: task_id in cancelled_tasks,
                         queue_size=3,
                         hold_render_until_source_done=(pipeline_mode in OVERLAP_MODES),
-                        on_source_done=unload_ocr_models if pipeline_mode in OVERLAP_MODES else None,
+                        on_source_done=extraction_done,
                         # Wait until ~context_chunk_size lines are extracted, then translate them
                         # in one LLM call (more dialogue context, fewer calls). 0 = per page.
                         translate_batch=(lambda pages: translate_pages(pages, context_chunk_size))
@@ -1003,6 +1018,9 @@ async def translation_worker():
             except Exception as ex:
                 logger.error(f"[Pipeline] Stage error: {ex}", exc_info=True)
                 raise Exception(f"流水线处理异常: {ex}")
+            finally:
+                from core.renderer import set_extracting
+                set_extracting(False)
 
             stage_times["total"] = round(time.time() - t_pipeline0, 1)
             total_metrics["pipeline_mode"] = pipeline_mode if requested_mode == pipeline_mode else f"{requested_mode}->{pipeline_mode}"
@@ -1837,11 +1855,33 @@ async def get_translation_status_stream(task_id: str):
 
     return StreamingResponse(sse_event_generator(), media_type="text/event-stream")
 
-def _remove_quietly(path: str) -> None:
+_PENDING_REMOVE = set()
+_PENDING_LOCK = threading.Lock()
+REMOVE_RETRY_S = 30.0
+REMOVE_RETRIES = 10
+
+
+def _remove_quietly(path: str, attempt: int = 0) -> None:
+    """Delete a sent download. On Windows the file is often still open (browser PDF viewer,
+    OneDrive sync: WinError 32), and a viewer fetches it several times: retry in the
+    background instead of logging a warning per request. Startup / the next job sweep the rest."""
+    with _PENDING_LOCK:
+        if attempt == 0 and path in _PENDING_REMOVE:
+            return
+        _PENDING_REMOVE.add(path)
     try:
         os.unlink(path)
+    except FileNotFoundError:
+        pass
     except OSError as e:
-        logger.warning(f"Could not remove downloaded file {path}: {e}")
+        if attempt < REMOVE_RETRIES:
+            t = threading.Timer(REMOVE_RETRY_S, _remove_quietly, args=(path, attempt + 1))
+            t.daemon = True
+            t.start()
+            return
+        logger.info(f"Download {os.path.basename(path)} still in use ({e}); removed at next start / job.")
+    with _PENDING_LOCK:
+        _PENDING_REMOVE.discard(path)
 
 
 @app.get("/api/v1/download/{filename}")

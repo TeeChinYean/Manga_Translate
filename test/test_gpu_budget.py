@@ -25,12 +25,12 @@ class PlacementTests(unittest.TestCase):
             self.assertEqual(self.plan(2000)["manga_ocr"], "cpu")
 
     def test_manga_ocr_fits_next_to_llm(self):
-        p = self.plan(585, EXTRACT_DEVICE="auto")        # 4096 MB card, LLM measured 3511 MB
+        p = self.plan(452, EXTRACT_DEVICE="auto")        # measured free next to the Q5 MTP LLM (2026-12-10)
         self.assertEqual(p["manga_ocr"], "gpu")
         self.assertEqual(p["comic_detector"], "cpu")       # ~700 MB: does not fit
 
     def test_nothing_when_too_little(self):
-        p = self.plan(300, EXTRACT_DEVICE="auto")
+        p = self.plan(250, EXTRACT_DEVICE="auto")
         self.assertEqual({p[m] for m in ("comic_detector", "manga_ocr", "paddle_ocr")}, {"cpu"})
 
 

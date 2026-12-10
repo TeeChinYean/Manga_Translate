@@ -35,7 +35,9 @@
 | MANGA_OCR_BEAMS | 1 | 4 = 原版 beam search (慢 ~2-4 倍；合成測試準確度沒更好) |
 | MANGA_OCR_INT8 | 1 | 0 = 用 fp32 模型 (int8 檔案存在時預設用 int8) |
 | EXTRACT_DEVICE | cpu | auto = 顯存夠才把偵測 / MangaOCR 放 GPU (`start_web_app.bat gpu` 會設定) |
-| EXTRACT_VRAM_RESERVE_MB | 200 | GPU 擷取時留給桌面的顯存 |
+| EXTRACT_VRAM_RESERVE_MB | 0 | GPU 擷取時保留不用的顯存 (預設全部使用) |
+| PIPELINE_MODE | auto | auto：LaMa 在 CPU 時 stream (擷取+翻譯+消字同時)，GPU LaMa 時 overlap；也可 serial / overlap / overlap_render |
+| LAMA_PARALLEL_WHILE_EXTRACTING | LAMA_PARALLEL 的一半 | stream 模式擷取中同時跑的 LaMa 數，讓 OCR 保有 CPU |
 | APP_LOG | data/app.log | 日誌檔位置 (測試用暫存檔) |
 
 ## 測試

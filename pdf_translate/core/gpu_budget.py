@@ -12,8 +12,9 @@ If nothing works the budget is "unknown" and models stay on CPU (safe default).
 
 Env overrides:
   EXTRACT_DEVICE        auto (default) | cpu | gpu   (gpu = skip the VRAM check)
-  EXTRACT_VRAM_RESERVE_MB   headroom left for the desktop (default 200; llama-server's KV cache is
-                            allocated once at launch, so it no longer grows)
+  EXTRACT_VRAM_RESERVE_MB   headroom kept free (default 0, user choice 2026-12-10: use all of it;
+                            llama-server's KV cache is allocated once at launch; a GPU OOM moves
+                            the model to CPU, see extractor._demote_to_cpu)
 """
 
 import os
@@ -98,9 +99,9 @@ def _mode() -> str:
 
 def _reserve_mb() -> int:
     try:
-        return max(0, int(os.getenv("EXTRACT_VRAM_RESERVE_MB", "200")))
+        return max(0, int(os.getenv("EXTRACT_VRAM_RESERVE_MB", "0")))
     except ValueError:
-        return 200
+        return 0
 
 
 def _probe_torch():

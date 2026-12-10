@@ -45,6 +45,30 @@ LAMA_PARALLEL = max(1, int(os.getenv("LAMA_PARALLEL", str(_DEF_PAR))))
 LAMA_THREADS = max(1, int(os.getenv("LAMA_THREADS", str(_DEF_THR if "LAMA_PARALLEL" not in os.environ
                                                          else max(1, _CPU // LAMA_PARALLEL)))))
 _LAMA_RUN_SEM = threading.BoundedSemaphore(LAMA_PARALLEL)
+# 'stream' mode renders while OCR still runs: both are CPU-bound. While extraction is active
+# only LAMA_PARALLEL_WHILE_EXTRACTING LaMa runs at once (default half), so OCR keeps its cores.
+LAMA_PARALLEL_WHILE_EXTRACTING = max(1, int(os.getenv("LAMA_PARALLEL_WHILE_EXTRACTING",
+                                                      str(max(1, LAMA_PARALLEL // 2)))))
+_LAMA_SHARE_SEM = threading.BoundedSemaphore(LAMA_PARALLEL_WHILE_EXTRACTING)
+_EXTRACTING = threading.Event()
+
+
+def _lama_slot():
+    """One LaMa run slot: LAMA_PARALLEL at once, fewer while OCR runs beside it."""
+    from contextlib import ExitStack
+    stack = ExitStack()
+    if _EXTRACTING.is_set():
+        stack.enter_context(_LAMA_SHARE_SEM)
+    stack.enter_context(_LAMA_RUN_SEM)
+    return stack
+
+
+def set_extracting(active: bool):
+    """Tell LaMa that OCR is running at the same time (stream mode): share the CPU."""
+    if active:
+        _EXTRACTING.set()
+    else:
+        _EXTRACTING.clear()
 LAMA_PREMASK = os.getenv("LAMA_PREMASK", "1") != "0"
 
 # ── Render timing breakdown (where does rendering time go?) ───────────────────
@@ -67,7 +91,8 @@ def reset_render_stats():
 def get_render_stats() -> dict:
     with _RENDER_STATS_LOCK:
         out = {k: dict(v) for k, v in _RENDER_STATS.items()}
-    out["_config"] = {"cpu": _CPU, "lama_parallel": LAMA_PARALLEL, "lama_threads": LAMA_THREADS}
+    out["_config"] = {"cpu": _CPU, "lama_parallel": LAMA_PARALLEL, "lama_threads": LAMA_THREADS,
+                      "lama_parallel_while_extracting": LAMA_PARALLEL_WHILE_EXTRACTING}
     return out
 
 def preload_lama():
@@ -935,7 +960,7 @@ def _lama_inpaint_crop(session, crop_rgb: np.ndarray, crop_mask: np.ndarray) -> 
         # (ghost strokes, white blobs: BUG.md B20). No-op if the graph already does it.
         lama_img_in = lama_img_in * (1.0 - lama_mask_in)
     t_wait = time.time()
-    with _LAMA_RUN_SEM:
+    with _lama_slot():
         t_run = time.time()
         lama_out = session.run(None, {'l_image_': lama_img_in, 'l_mask_': lama_mask_in})[0]
         _rstat("lama_run", time.time() - t_run)
