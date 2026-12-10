@@ -37,6 +37,7 @@
 | EXTRACT_DEVICE | cpu | auto = 顯存夠才把偵測 / MangaOCR 放 GPU。4GB 卡上不建議：2026-12-10 實測 GPU OCR 變慢且 LLM 卡住 |
 | EXTRACT_VRAM_RESERVE_MB | 0 | GPU 擷取時保留不用的顯存 (預設全部使用) |
 | PIPELINE_MODE | auto | auto：LaMa 在 CPU 時 stream (擷取+翻譯+消字同時)，GPU LaMa 時 overlap；也可 serial / overlap / overlap_render |
+| TRANSLATE_BATCH_LINES | 12 | 每次送給 Qwen 的行數。2026-12-10 實測第5巻 25 頁 (stream)：6→133.4s、**12→130.2s**、24→140.6s、36→145.8s、48→145.4s；越大 LLM 總時間越少但開始得晚、尾段越長 |
 | LAMA_PARALLEL_WHILE_EXTRACTING | LAMA_PARALLEL 的一半 | stream 模式擷取中同時跑的 LaMa 數，讓 OCR 保有 CPU |
 | APP_LOG | data/app.log | 日誌檔位置 (測試用暫存檔) |
 
