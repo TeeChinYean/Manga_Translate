@@ -28,9 +28,10 @@ if /i "%MODE%"=="cpu" (
 ) else if /i "%MODE%"=="gpu" (
     set "CPU_ONLY="
     set "LAMA_BACKEND=auto"
-    set "EXTRACT_DEVICE=auto"
+    rem GPU extraction stays off: on the 4 GB card it stalled the LLM, re-measured 2026-12-10
+    set "EXTRACT_DEVICE=cpu"
     set "MANGA_OCR_GPU_WORKER=1"
-    echo Mode: GPU - LaMa, MangaOCR and the detector use the GPU when it has room, also in serial mode.
+    echo Mode: GPU - LaMa may use the GPU; OCR stays on the CPU because it stalls the LLM on a 4 GB card.
 ) else (
     echo Mode: auto - the GPU is used only when one is detected.
 )

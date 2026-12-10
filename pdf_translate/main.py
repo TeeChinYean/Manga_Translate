@@ -970,9 +970,10 @@ async def translation_worker():
                         # evicted); stopped by unload_ocr_models() when extraction ends.
                         from core.extractor import start_manga_gpu_worker
                         await asyncio.to_thread(start_manga_gpu_worker, total_selected_pages)
-                    if lama_uses_gpu() and pipeline_mode in OVERLAP_MODES:
+                    if lama_uses_gpu() or pipeline_mode == "stream":
                         # nothing is translating yet: the only safe moment to restart an
-                        # evicted LLM in overlap mode (B29)
+                        # evicted LLM (B29). Stream mode too: an LLM left evicted by an
+                        # earlier run (e.g. GPU extraction test 2026-12-10) is otherwise kept.
                         from core.engine import restart_llm_if_evicted
                         if await asyncio.to_thread(restart_llm_if_evicted):
                             _mark("llm_restarted")

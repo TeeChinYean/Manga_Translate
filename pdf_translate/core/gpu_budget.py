@@ -93,6 +93,9 @@ def _mode() -> str:
     # LLM from being fully resident in VRAM on a 4 GB card (translation 11 s -> 47 s). Only
     # LaMa uses the GPU, in a child process that exits after rendering. EXTRACT_DEVICE=auto/gpu
     # brings the old behaviour back.
+    # Re-measured 2026-12-10 with ONNX MangaOCR on DirectML (230 MB, fits): OCR got SLOWER
+    # (2 crops 0.9 s -> 2.9 s) and llama-server stalled (requests cancelled after ~20 s,
+    # Google fallback, 5 chars/s). Keep "cpu" while the LLM shares the 4 GB card.
     m = os.getenv("EXTRACT_DEVICE", "cpu").strip().lower()
     return m if m in ("auto", "cpu", "gpu") else "cpu"
 

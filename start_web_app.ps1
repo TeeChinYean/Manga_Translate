@@ -24,8 +24,9 @@ if ($Mode -eq "cpu") {
     Write-Host "模式: 纯 CPU —— 不使用 GPU，Qwen 在 CPU 上跑（较慢）" -ForegroundColor Magenta
 } elseif ($Mode -eq "gpu") {
     Remove-Item Env:CPU_ONLY -ErrorAction SilentlyContinue
-    $env:LAMA_BACKEND = "auto"; $env:EXTRACT_DEVICE = "auto"; $env:MANGA_OCR_GPU_WORKER = "1"
-    Write-Host "模式: GPU —— 显存够用时 LaMa / MangaOCR / 检测模型使用 GPU（串行模式的 OCR 也用 GPU）" -ForegroundColor Magenta
+    # OCR stays on the CPU: on the 4 GB card GPU OCR stalled the LLM (re-measured 2026-12-10)
+    $env:LAMA_BACKEND = "auto"; $env:EXTRACT_DEVICE = "cpu"; $env:MANGA_OCR_GPU_WORKER = "1"
+    Write-Host "模式: GPU —— LaMa 可用 GPU；OCR 留在 CPU（4GB 卡上 GPU OCR 会拖慢大模型，2026-12-10 实测）" -ForegroundColor Magenta
 } else {
     Write-Host "模式: 自动 —— 检测到 GPU 才使用" -ForegroundColor Magenta
 }
