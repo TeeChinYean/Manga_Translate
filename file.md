@@ -49,4 +49,5 @@
 - test_no_torch.py — 沒有 torch 也能啟動並用 ONNX
 - test_logging.py — INFO 等級 + data/app.log
 - test_manga_gpu_fallback.py — MangaOCR GPU 失敗改 CPU
+- test_gpu_budget.py — 4GB 卡上 LLM 旁邊的 GPU 分配
 - bench_manga_ocr.py — MangaOCR fp32/int8 × beam/greedy 速度與準確度 (非 unittest)

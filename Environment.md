@@ -34,6 +34,9 @@
 | LLM_THINKING | (空) | 1 = 保留 Qwen 思考 |
 | MANGA_OCR_BEAMS | 1 | 4 = 原版 beam search (慢 ~2-4 倍；合成測試準確度沒更好) |
 | MANGA_OCR_INT8 | 1 | 0 = 用 fp32 模型 (int8 檔案存在時預設用 int8) |
+| EXTRACT_DEVICE | cpu | auto = 顯存夠才把偵測 / MangaOCR 放 GPU (`start_web_app.bat gpu` 會設定) |
+| EXTRACT_VRAM_RESERVE_MB | 200 | GPU 擷取時留給桌面的顯存 |
+| APP_LOG | data/app.log | 日誌檔位置 (測試用暫存檔) |
 
 ## 測試
 ```

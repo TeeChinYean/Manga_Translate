@@ -12,7 +12,8 @@ If nothing works the budget is "unknown" and models stay on CPU (safe default).
 
 Env overrides:
   EXTRACT_DEVICE        auto (default) | cpu | gpu   (gpu = skip the VRAM check)
-  EXTRACT_VRAM_RESERVE_MB   headroom left for LLM KV-cache growth / desktop (default 400)
+  EXTRACT_VRAM_RESERVE_MB   headroom left for the desktop (default 200; llama-server's KV cache is
+                            allocated once at launch, so it no longer grows)
 """
 
 import os
@@ -27,7 +28,8 @@ logger = logging.getLogger(__name__)
 # Approximate peak VRAM per model (weights + activations at our input sizes).
 MODEL_VRAM_MB = {
     "comic_detector": 700,   # comic-text-detector.onnx @1024x1024
-    "manga_ocr": 600,        # ViT encoder + BERT decoder, fp16 on CUDA (fp32 measured +791 MB)
+    "manga_ocr": 300,        # ONNX int8 on DirectML: first guess, replaced by the measured value
+                             # after the first GPU load (torch fp16 on CUDA was ~600 MB)
     "paddle_ocr": 300,       # PP-OCRv4 det+cls+rec
 }
 DEFAULT_MODEL_VRAM_MB = dict(MODEL_VRAM_MB)
@@ -96,9 +98,9 @@ def _mode() -> str:
 
 def _reserve_mb() -> int:
     try:
-        return max(0, int(os.getenv("EXTRACT_VRAM_RESERVE_MB", "400")))
+        return max(0, int(os.getenv("EXTRACT_VRAM_RESERVE_MB", "200")))
     except ValueError:
-        return 400
+        return 200
 
 
 def _probe_torch():

@@ -5,6 +5,8 @@ import tempfile
 
 REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.join(REPO, "pdf_translate"))
+# tests that import main.py must not write into the real data/app.log
+os.environ.setdefault("APP_LOG", os.path.join(tempfile.gettempdir(), "manga_translate_test_app.log"))
 
 
 def fake_repo(files):
