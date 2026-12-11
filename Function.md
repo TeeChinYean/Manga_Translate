@@ -5,17 +5,18 @@
 | pdf_translate/main.py | FastAPI 伺服器、上傳 / 狀態 / 編輯 / 下載 API；LaMa 在 CPU 時用 stream 模式；下載檔被占用時背景重試刪除；`HOST`、`PORT` 控制綁定位址，非本機時一定要密碼 | auth, engine, extractor, renderer, document_skill, text_check, fonts, hardware, gpu_budget, async_stages |
 | core/engine.py | 翻譯主邏輯；檢查並自動啟動 LLM (port 18089)；請求預設關閉 Qwen 思考；啟動後量顯存，被擠掉時重啟 (B29) | llama_local, local_translator |
 | core/llama_local.py | 找 `llama/` 內的 llama-server 與 `models/*.gguf`，直接啟動 (無 Docker)，KV cache 預設 8-bit；讀 GGUF 判斷 MTP，MTP 啟動失敗自動改不帶 MTP；日誌寫到 data/llama-server.log | 被 engine 使用 |
-| core/manga_ocr_onnx.py | MangaOCR 用 ONNX Runtime 跑 (無 torch)：預設 int8 + greedy + no_repeat 3，解完的句子移出批次 (比 fp32 beam4 快約 8 倍)；int8 壞掉自動用 fp32 | 被 extractor 使用 |
+| core/manga_ocr_onnx.py | MangaOCR 用 ONNX Runtime 跑 (無 torch)：預設 int8 + greedy + no_repeat 3，解完的句子移出批次 (比 fp32 beam4 快約 8 倍)；int8 壞掉自動用 fp32；有 decoder_cross / decoder_step 時用拆開的解碼器；CPU 上編碼器一次一張 | 被 extractor 使用 |
+| pdf_translate/optimize_models.py | 一次性產生加速版模型：偵測模型去掉沒用到的 det 輸出、長方形輸入版本 (共用權重檔)；MangaOCR 解碼器拆成 cross (每張圖算一次) + step (每個字一次)。產生後自動和原模型比對 | 被 setup_models.ps1 呼叫；輸出給 extractor、manga_ocr_onnx 使用 |
 | core/auth.py | 區網登入 (HTTP Basic，APP_PASSWORD) | 被 main.py 使用 |
 | core/pipeline.py / async_stages.py | 擷取 → 翻譯 → 重繪 的流水線 | engine, extractor, renderer, gpu_budget |
-| core/extractor.py | 偵測氣泡 + OCR；優先 ONNX MangaOCR，沒偵測模型時用 EasyOCR 或 RapidOCR | manga_ocr_onnx, manga_worker, hardware |
+| core/extractor.py | 偵測氣泡 + OCR；優先 ONNX MangaOCR，沒偵測模型時用 EasyOCR 或 RapidOCR；有加速版偵測模型時依頁面長寬選輸入大小 (`_detector_input_size`、`_rect_detector`) | manga_ocr_onnx, manga_worker, hardware |
 | core/renderer.py | LaMa 消字 + 中文排版 | fonts, lama_worker, hardware |
 | core/local_translator.py | 本地翻譯備援 | — |
 | core/text_check.py | 譯文檢查與重譯提示 | — |
 | core/document_skill.py | Excel 台本匯出 / 回填 | fonts |
-| core/fonts.py / hardware.py / gpu_budget.py | 字型、GPU 偵測、顯存預算 | hardware |
+| core/fonts.py / hardware.py / gpu_budget.py | 字型、GPU 偵測、顯存預算；hardware.ort_quiet_threads 關掉 ORT 執行緒空轉 (偵測 / OCR / LaMa 共用) | hardware |
 | core/llm_filter.py | 舊 OCR 後處理 (目前沒被引用) | — |
-| setup_env.ps1 / setup_models.ps1 | uv 建 .venv；下載 ONNX 模型 | pyproject.toml, uv.lock |
+| setup_env.ps1 / setup_models.ps1 | uv 建 .venv；下載 ONNX 模型，最後執行 optimize_models.py | pyproject.toml, uv.lock, optimize_models.py |
 | setup_llama.ps1 | 一次性下載 llama.cpp 與 Qwen 3.5 4B GGUF | llama_local |
 | start_web_app.bat / .ps1 | 一鍵啟動；`lan` / `-Lan` 開放區網 | main.py |
 
@@ -26,4 +27,7 @@ flowchart LR
   SETUP[setup_llama.ps1] --> SRV
   MAIN --> AUTH[auth.py]
   MAIN --> EXT[extractor.py] & REN[renderer.py]
+  SM[setup_models.ps1] --> OPT[optimize_models.py] -.加速版模型.-> EXT
+  EXT --> MOCR[manga_ocr_onnx.py]
+  EXT & REN & MOCR --> HW[hardware.py]
 ```

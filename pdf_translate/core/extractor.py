@@ -41,6 +41,14 @@ _MANGA_OCR_INSTANCE = None
 
 _COMIC_DETECTOR_LOCK = threading.Lock()
 _COMIC_DETECTOR_SESSION = None
+# Faster copies written by optimize_models.py (used when present):
+#   comic-text-detector.opt.onnx          unused 'det' head removed (same blk / seg)
+#   comic-text-detector.opt-<H>x<W>.onnx  rectangular input: a portrait page is not padded to a square
+_DETECTOR_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "models", "onnx")
+DETECTOR_OPT = os.getenv("DETECTOR_OPT", "1") != "0"      # 0 = always the downloaded model
+DETECTOR_RECT = os.getenv("DETECTOR_RECT", "1") != "0"    # 0 = always the square 1024 input
+DETECTOR_FULL, DETECTOR_STEP, DETECTOR_MIN_SIDE = 1024, 64, 640
+_COMIC_DETECTOR_RECT = {}       # (H, W) -> session, or None when that size is not usable
 
 _PADDLE_OCR_LOCK = threading.Lock()
 _PADDLE_OCR_INSTANCE = None
@@ -118,6 +126,7 @@ def prepare_extract_devices(force_probe: bool = True) -> dict:
             if loaded[m] and _PLACEMENT.get(m) != plan[m]:
                 if m == "comic_detector":
                     _COMIC_DETECTOR_SESSION = None
+                    _COMIC_DETECTOR_RECT.clear()
                 elif m == "manga_ocr":
                     _MANGA_OCR_INSTANCE = None
                 else:
@@ -169,6 +178,7 @@ def _demote_to_cpu(name: str, exc: BaseException) -> bool:
         _PLACEMENT[name] = "cpu"
         if name == "comic_detector":
             _COMIC_DETECTOR_SESSION = None
+            _COMIC_DETECTOR_RECT.clear()
         elif name == "manga_ocr":
             _MANGA_OCR_INSTANCE = None
         else:
@@ -225,48 +235,138 @@ def _get_comic_detector():
             if _COMIC_DETECTOR_SESSION is None:
                 try:
                     import onnxruntime as ort
-                    model_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "models", "onnx", "comic-text-detector.onnx")
+                    model_path = os.path.join(_DETECTOR_DIR, "comic-text-detector.onnx")
                     if os.path.exists(model_path):
                         providers = []
                         gpu_ep = _ort_gpu_provider()
                         if gpu_ep and _device_for("comic_detector") == "gpu":
                             providers.append(gpu_ep)
                         providers.append('CPUExecutionProvider')
-                        _COMIC_DETECTOR_SESSION = ort.InferenceSession(model_path, providers=providers)
+                        opt_path = _detector_opt_path()
+                        if opt_path:
+                            try:
+                                _COMIC_DETECTOR_SESSION = ort.InferenceSession(opt_path, _detector_options(ort), providers=providers)
+                            except Exception as opt_err:
+                                logger.warning(f"[ComicTextDetector] {os.path.basename(opt_path)} not usable "
+                                               f"({opt_err}); using the downloaded model")
+                        if _COMIC_DETECTOR_SESSION is None:
+                            _COMIC_DETECTOR_SESSION = ort.InferenceSession(model_path, _detector_options(ort), providers=providers)
                         if len(providers) > 1:
                             sess = _COMIC_DETECTOR_SESSION
                             _measure_gpu_cost("comic_detector", lambda: sess.run(
                                 None, {'images': np.zeros((1, 3, 1024, 1024), dtype=np.float32)}))
                         logger.info(f"[ComicTextDetector] Initialized detector with providers: {providers}")
+                        if DETECTOR_OPT and not opt_path:
+                            logger.info("[ComicTextDetector] tip: run setup_models.ps1 again to build the faster "
+                                        "model copies (optimize_models.py, about 40% less detection time on CPU)")
                     else:
                         logger.info(f"[ComicTextDetector] Model not found at {model_path}, will use CRAFT fallback.")
                 except Exception as e:
                     logger.warning(f"[ComicTextDetector] Failed to load ONNX detector: {e}")
                     _COMIC_DETECTOR_SESSION = None
+                    _COMIC_DETECTOR_RECT.clear()
     return _COMIC_DETECTOR_SESSION
+
+def _detector_options(ort):
+    from core.hardware import ort_quiet_threads
+    return ort_quiet_threads(ort.SessionOptions())
+
+
+def _detector_opt_path():
+    """comic-text-detector.opt.onnx (+ its weight file) from optimize_models.py, or None."""
+    opt = os.path.join(_DETECTOR_DIR, "comic-text-detector.opt.onnx")
+    if DETECTOR_OPT and os.path.isfile(opt) and os.path.isfile(os.path.join(_DETECTOR_DIR, "comic-text-detector.opt.data")):
+        return opt
+    return None
+
+
+def _detector_input_size(h: int, w: int) -> tuple:
+    """Smallest (H, W) input that holds an h x w page at the same scale as the square 1024
+    letterbox: the long side stays 1024, the short side is rounded up to a multiple of 64."""
+    full, step = DETECTOR_FULL, DETECTOR_STEP
+    short = int(np.ceil(full * min(h, w) / max(1, max(h, w)) / step)) * step
+    short = min(full, max(DETECTOR_MIN_SIDE, short))
+    return (full, short) if h >= w else (short, full)
+
+
+def _rect_detector(h: int, w: int, default):
+    """Session for a rectangular input that fits the page (optimize_models.py), else `default`.
+    CPU only: on a GPU the square model is fast already and a second session costs VRAM."""
+    if not (DETECTOR_OPT and DETECTOR_RECT) or default is None:
+        return default
+    try:
+        if default.get_providers()[:1] != ["CPUExecutionProvider"]:
+            return default
+    except Exception:
+        return default
+    size = _detector_input_size(h, w)
+    if size == (DETECTOR_FULL, DETECTOR_FULL):
+        return default
+    if size not in _COMIC_DETECTOR_RECT:
+        with _COMIC_DETECTOR_LOCK:
+            if size not in _COMIC_DETECTOR_RECT:
+                sess = None
+                path = os.path.join(_DETECTOR_DIR, f"comic-text-detector.opt-{size[0]}x{size[1]}.onnx")
+                if os.path.isfile(path) and _detector_opt_path():
+                    try:
+                        import onnxruntime as ort
+                        sess = ort.InferenceSession(path, _detector_options(ort), providers=["CPUExecutionProvider"])
+                        logger.info(f"[ComicTextDetector] {size[0]}x{size[1]} input for this page shape")
+                    except Exception as e:
+                        logger.warning(f"[ComicTextDetector] {os.path.basename(path)} not usable ({e}); square input is used")
+                _COMIC_DETECTOR_RECT[size] = sess
+    return _COMIC_DETECTOR_RECT[size] or default
+
+
+def _detector_hw(session) -> tuple:
+    """(H, W) input size of a detector session (1024 x 1024 for the downloaded model)."""
+    try:
+        shape = session.get_inputs()[0].shape
+        return int(shape[2]), int(shape[3])
+    except Exception:
+        return DETECTOR_FULL, DETECTOR_FULL
+
 
 def _detect_with_comic_detector(img_rgb: np.ndarray, session, out_seg=None) -> list:
     """
     Runs comic-text-detector.onnx on an RGB image.
-    Uses letterbox to 1024x1024, NMS with IoU 0.35, and returns list of (x0, y0, x1, y1) bounding boxes.
+    Uses letterbox to the model input (1024x1024, or a rectangle that fits the page when
+    optimize_models.py made one), NMS with IoU 0.35, and returns list of (x0, y0, x1, y1) bounding boxes.
     If `out_seg` is a list, the detector's pixel-level text segmentation (uint8 0-255, same
     size as img_rgb) is appended to it. It covers glyphs incl. furigana (BUG.md B15).
     """
     h, w = img_rgb.shape[:2]
-    target_size = 1024
-    scale = min(target_size / w, target_size / h)
+    default = session
+    session = _rect_detector(h, w, default)
+    try:
+        return _run_comic_detector(img_rgb, session, out_seg)
+    except Exception as rect_err:
+        if session is default:
+            raise
+        logger.warning(f"[ComicTextDetector] rectangular input failed ({rect_err}); square input is used")
+        _COMIC_DETECTOR_RECT[_detector_hw(session)] = None
+        if out_seg is not None:
+            out_seg.clear()
+        return _run_comic_detector(img_rgb, default, out_seg)
+
+
+def _run_comic_detector(img_rgb: np.ndarray, session, out_seg=None) -> list:
+    h, w = img_rgb.shape[:2]
+    th, tw = _detector_hw(session)
+    scale = min(tw / w, th / h)
     nw, nh = int(w * scale), int(h * scale)
     resized = cv2.resize(img_rgb, (nw, nh), interpolation=cv2.INTER_LINEAR)
-    
-    canvas = np.zeros((target_size, target_size, 3), dtype=np.uint8)
-    dx = (target_size - nw) // 2
-    dy = (target_size - nh) // 2
+
+    canvas = np.zeros((th, tw, 3), dtype=np.uint8)
+    dx = (tw - nw) // 2
+    dy = (th - nh) // 2
     canvas[dy:dy+nh, dx:dx+nw] = resized
-    
+
     inp = (canvas.astype(np.float32) / 255.0).transpose((2, 0, 1))[None, ...]
-    
+
     with _COMIC_DETECTOR_LOCK:
-        blk, seg, det = session.run(None, {'images': inp})
+        outs = session.run(None, {'images': inp})
+    blk, seg = outs[0], outs[1]          # a third output ('det') exists only in the downloaded model
 
     if out_seg is not None:
         seg_map = seg[0, 0][dy:dy + nh, dx:dx + nw]
@@ -859,6 +959,7 @@ def unload_models(force: bool = False):
     if "comic_detector" in which:
         with _COMIC_DETECTOR_LOCK:
             _COMIC_DETECTOR_SESSION = None
+            _COMIC_DETECTOR_RECT.clear()
     if "paddle_ocr" in which:
         with _PADDLE_OCR_LOCK:
             _PADDLE_OCR_INSTANCE = None

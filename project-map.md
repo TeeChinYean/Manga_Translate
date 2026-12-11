@@ -5,6 +5,8 @@ flowchart LR
   subgraph Start["啟動"]
     BAT["start_web_app.bat / .ps1"]
     SETUP["setup_llama.ps1<br/>下載 llama.cpp + GGUF"]
+    SMOD["setup_models.ps1<br/>下載 ONNX 模型"]
+    OPT["加速版模型<br/>pdf_translate/optimize_models.py"]
   end
   subgraph API["API (main.py)"]
     MAIN["FastAPI app<br/>pdf_translate/main.py"]
@@ -35,6 +37,9 @@ flowchart LR
   end
   BAT --> MAIN
   SETUP -.-> LL
+  SMOD --> OPT
+  OPT -.->|"opt*.onnx / decoder_cross / decoder_step"| EXT & MOCR
+  MOCR --> HW
   MAIN --> UI & AUTH
   MAIN --> ENG & EXT & REN & DOC & TC & FON & HW & GPU & ASYNC
   PIPE --> ENG & EXT & REN & GPU
@@ -54,6 +59,7 @@ flowchart LR
 | 翻譯 | core/engine.py, core/local_translator.py, core/text_check.py |
 | 擷取 / OCR | core/extractor.py, core/manga_ocr_onnx.py, core/manga_worker.py (torch 可選) |
 | 安裝 | setup_env.ps1, setup_models.ps1, setup_llama.ps1, pyproject.toml, uv.lock |
+| 模型加速 (偵測裁剪 / 長方形輸入、OCR 解碼器拆開、ORT 不空轉) | pdf_translate/optimize_models.py, core/extractor.py, core/manga_ocr_onnx.py, core/hardware.py, core/renderer.py, setup_models.ps1 |
 | 消字 / 排版 | core/renderer.py, core/lama_worker.py, core/fonts.py |
 | 顯存調度 | core/gpu_budget.py, core/hardware.py |
 | Excel 台本 / 校對 | core/document_skill.py |

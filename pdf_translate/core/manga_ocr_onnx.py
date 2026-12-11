@@ -11,8 +11,16 @@ Speed (50 Japanese crops, 2 CPU cores, test bench in Environment.md):
   exact match 88% / 94% / 88% / 94%  -> default: int8 + greedy with no_repeat_ngram_size=3.
   Greedy then drops finished rows from the batch: int8 greedy 12.9 s -> 6.5 s (same 94%).
 MANGA_OCR_BEAMS=4 restores the model's own beam search (num_beams=4, length_penalty=2.0).
+
+Optional split decoder (optimize_models.py writes decoder_cross*.onnx + decoder_step*.onnx):
+  the downloaded decoder has no cache and recomputes the cross-attention keys / values of the
+  image for every token. Split: they are computed once per crop, each step only reads them.
+  Same logits (int8: bit-identical). MANGA_OCR_SPLIT=0 uses the downloaded decoder.
+Encoder: one crop per run on the CPU (MANGA_OCR_ENC_BATCH, default 1). Measured 2026-12-11 on
+  4 cores, 16 crops, int8: batch 16 1.69 s | 8 1.71 s | 4 1.61 s | 2 1.51 s | 1 1.36 s.
 """
 import json
+import logging
 import os
 import re
 import threading
@@ -23,6 +31,7 @@ from PIL import Image
 MODEL_DIR = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "models", "manga-ocr-onnx"))
 REQUIRED = ("encoder_model.onnx", "decoder_model.onnx", "vocab.txt")
 MAX_NEW_TOKENS = 64          # same cap as the torch path (model.generate(max_new_tokens=64))
+logger = logging.getLogger(__name__)
 
 
 def available(model_dir: str = MODEL_DIR) -> bool:
@@ -51,8 +60,23 @@ def post_process(text: str) -> str:
     return _h2z(text)
 
 
+def _carried_kind(a, b) -> str:
+    """How a tensor of the split decoder follows the batch, from runs with 2 and 3 images:
+    'rows' = one row per image, 'count' = holds the batch size, 'const' = the same for any batch."""
+    if a.ndim >= 2 and a.shape[0] == 2 and b.shape[0] == 3:
+        return "rows"
+    if a.size == 1 and b.size == 1 and int(a.reshape(-1)[0]) == 2 and int(b.reshape(-1)[0]) == 3:
+        return "count"
+    if a.shape == b.shape and np.array_equal(a, b):
+        return "const"
+    raise ValueError("a decoder_cross output does not follow the batch in a known way")
+
+
 class MangaOcrOnnx:
     is_onnx = True
+    cross = step = None          # split decoder sessions (None: downloaded decoder)
+    carried, kinds = (), ()      # tensors handed from cross to step, and how each follows the batch
+    enc_batch = 1                # crops per encoder run
 
     def __init__(self, model_dir: str = MODEL_DIR, providers=None):
         import onnxruntime as ort
@@ -60,6 +84,11 @@ class MangaOcrOnnx:
         providers = providers or ["CPUExecutionProvider"]
         opts = ort.SessionOptions()
         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        try:
+            from core.hardware import ort_quiet_threads
+            ort_quiet_threads(opts)                # OCR runs next to the detector and LaMa
+        except ImportError:
+            pass
         self.int8 = self._model_file("encoder_model").endswith("_int8.onnx")
         try:
             self._open(ort, opts, providers)
@@ -69,6 +98,9 @@ class MangaOcrOnnx:
             self.int8 = False                      # unusable int8 copy: use the fp32 files
             self._open(ort, opts, providers)
         self.providers = self.encoder.get_providers()
+        on_cpu = self.providers[:1] == ["CPUExecutionProvider"]
+        # CPU: one crop per encoder run is fastest (see top); a GPU wants the whole batch at once
+        self.enc_batch = max(1, int(os.getenv("MANGA_OCR_ENC_BATCH", "1" if on_cpu else "64")))
         with open(os.path.join(model_dir, "vocab.txt"), encoding="utf-8") as f:
             self.vocab = [line.rstrip("\n") for line in f]
         cfg = self._json("preprocessor_config.json")
@@ -96,11 +128,38 @@ class MangaOcrOnnx:
     def _open(self, ort, opts, providers):
         suffix = "_int8.onnx" if self.int8 else ".onnx"
         enc = ort.InferenceSession(os.path.join(self.model_dir, "encoder_model" + suffix), opts, providers=providers)
-        dec = ort.InferenceSession(os.path.join(self.model_dir, "decoder_model" + suffix), opts, providers=providers)
-        if "pixel_values" not in {i.name for i in enc.get_inputs()} or \
-                not {"input_ids", "encoder_hidden_states"} <= {i.name for i in dec.get_inputs()}:
+        if "pixel_values" not in {i.name for i in enc.get_inputs()}:
             raise ValueError(f"unexpected inputs in {suffix} MangaOCR model")
-        self.encoder, self.decoder = enc, dec
+        self.encoder, self.decoder = enc, None
+        self.cross = self.step = None
+        if os.getenv("MANGA_OCR_SPLIT", "1") != "0":
+            try:
+                self._open_split(ort, opts, providers, suffix)
+            except Exception as e:
+                self.cross = self.step = None
+                logger.warning(f"[MangaOCR] split decoder not used ({e}); the downloaded decoder is used")
+        if self.step is None:                      # the split pair replaces the downloaded decoder
+            dec = ort.InferenceSession(os.path.join(self.model_dir, "decoder_model" + suffix), opts, providers=providers)
+            if not {"input_ids", "encoder_hidden_states"} <= {i.name for i in dec.get_inputs()}:
+                raise ValueError(f"unexpected inputs in {suffix} MangaOCR model")
+            self.decoder = dec
+
+    def _open_split(self, ort, opts, providers, suffix):
+        """Use decoder_cross / decoder_step (optimize_models.py) when both exist."""
+        cross_p = os.path.join(self.model_dir, "decoder_cross" + suffix)
+        step_p = os.path.join(self.model_dir, "decoder_step" + suffix)
+        if not (os.path.isfile(cross_p) and os.path.isfile(step_p)):
+            return
+        cross = ort.InferenceSession(cross_p, opts, providers=providers)
+        step = ort.InferenceSession(step_p, opts, providers=providers)
+        carried = [o.name for o in cross.get_outputs()]
+        if {i.name for i in step.get_inputs()} != set(carried) | {"input_ids"}:
+            raise ValueError("decoder_cross / decoder_step do not belong together")
+        shape = self.encoder.get_outputs()[0].shape
+        seq, dim = (shape[1], shape[2]) if len(shape) == 3 and all(isinstance(d, int) for d in shape[1:]) else (197, 768)
+        probe = [cross.run(None, {"encoder_hidden_states": np.zeros((b, seq, dim), dtype=np.float32)}) for b in (2, 3)]
+        self.kinds = tuple(_carried_kind(a, b) for a, b in zip(*probe))
+        self.cross, self.step, self.carried = cross, step, tuple(carried)
 
     def _json(self, name):
         try:
@@ -125,8 +184,34 @@ class MangaOcrOnnx:
             toks.append(self.vocab[i].replace("##", ""))
         return post_process("".join(toks))
 
-    def _decode_step(self, ids, hidden):
-        logits = self.decoder.run(None, {"input_ids": ids, "encoder_hidden_states": hidden})[0][:, -1, :]
+    def _memory(self, hidden):
+        """What the decoder reads from the image: the encoder output, or (split decoder) the
+        cross-attention tensors computed from it once."""
+        if self.step is None:
+            return hidden
+        return self.cross.run(None, {"encoder_hidden_states": hidden})
+
+    def _take(self, mem, rows):
+        """The given batch rows of `mem` (finished lines leave the batch; beams repeat a row)."""
+        if self.step is None:
+            return mem[rows]
+        out = []
+        for t, kind in zip(mem, self.kinds):
+            if kind == "rows":
+                out.append(t[rows])
+            elif kind == "count":
+                out.append(np.full(t.shape, len(rows), dtype=t.dtype))
+            else:
+                out.append(t)
+        return out
+
+    def _decode_step(self, ids, mem):
+        if self.step is None:
+            logits = self.decoder.run(None, {"input_ids": ids, "encoder_hidden_states": mem})[0][:, -1, :]
+        else:
+            feeds = dict(zip(self.carried, mem))
+            feeds["input_ids"] = ids
+            logits = self.step.run(None, feeds)[0][:, -1, :]
         logits = logits.astype(np.float64)
         logits -= logits.max(-1, keepdims=True)
         return logits - np.log(np.exp(logits).sum(-1, keepdims=True))      # log-softmax
@@ -145,7 +230,7 @@ class MangaOcrOnnx:
 
     def _beam_search(self, hidden):
         B, K, V = hidden.shape[0], self.num_beams, len(self.vocab)
-        hid = np.repeat(hidden, K, axis=0)
+        hid = self._take(self._memory(hidden), np.repeat(np.arange(B), K))
         ids = np.full((B * K, 1), self.start_id, dtype=np.int64)
         scores = np.zeros((B, K))
         scores[:, 1:] = -1e9                      # step 1: expand beam 0 only
@@ -200,9 +285,10 @@ class MangaOcrOnnx:
         n = hidden.shape[0]
         seqs = [[] for _ in range(n)]
         active = np.arange(n)
+        mem = self._memory(hidden)
         ids = np.full((n, 1), self.start_id, dtype=np.int64)
         for _ in range(MAX_NEW_TOKENS):
-            logp = self._decode_step(ids, hidden[active])
+            logp = self._decode_step(ids, mem)
             self._ban_repeats(ids, logp)
             nxt = logp.argmax(-1).astype(np.int64)
             keep = []
@@ -213,6 +299,8 @@ class MangaOcrOnnx:
             if not keep:
                 break
             ids = np.concatenate([ids, nxt[:, None]], axis=1)[keep]
+            if len(keep) < len(active):
+                mem = self._take(mem, keep)
             active = active[keep]
         return seqs
 
@@ -221,7 +309,9 @@ class MangaOcrOnnx:
             return []
         x = np.stack([self.preprocess(im) for im in images]).astype(np.float32)
         with self.lock:
-            hidden = self.encoder.run(None, {"pixel_values": x})[0]
+            eb = max(1, self.enc_batch)
+            hidden = np.concatenate([self.encoder.run(None, {"pixel_values": x[i:i + eb]})[0]
+                                     for i in range(0, len(x), eb)])
             seqs = self._beam_search(hidden) if self.num_beams > 1 else self._greedy(hidden)
         return [self.decode_ids(seq) for seq in seqs]
 

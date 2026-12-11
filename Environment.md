@@ -16,6 +16,8 @@
 | comic-text-detector.onnx | manga-image-translator beta-0.3 | pdf_translate/data/models/onnx/ |
 | lama_fp32.onnx | Carve/LaMa-ONNX | pdf_translate/data/models/onnx/ |
 | MangaOCR ONNX | mayocream/manga-ocr-onnx | pdf_translate/data/models/manga-ocr-onnx/ |
+| onnx | 最新 (只在 `uv run --with onnx` 時暫時安裝) | 只給 pdf_translate/optimize_models.py 用；執行網頁不需要 |
+| 加速版模型 | optimize_models.py 產生 (~230 MB) | comic-text-detector.opt*.onnx / .opt.data、decoder_cross*.onnx、decoder_step*.onnx |
 | MTP 模型 (可選) | prithivMLmods/Qwen3.5-4B-MTP-GGUF Q4_K_M | setup_llama.ps1 -Mtp |
 
 ## 環境變數
@@ -39,6 +41,11 @@
 | PIPELINE_MODE | auto | auto：LaMa 在 CPU 時 stream (擷取+翻譯+消字同時)，GPU LaMa 時 overlap；也可 serial / overlap / overlap_render |
 | TRANSLATE_BATCH_LINES | 12 | 每次送給 Qwen 的行數。2026-12-10 實測第5巻 25 頁 (stream)：6→133.4s、**12→130.2s**、24→140.6s、36→145.8s、48→145.4s；越大 LLM 總時間越少但開始得晚、尾段越長 |
 | LAMA_PARALLEL_WHILE_EXTRACTING | LAMA_PARALLEL 的一半 | stream 模式擷取中同時跑的 LaMa 數，讓 OCR 保有 CPU |
+| DETECTOR_OPT | 1 | 0 = 不用加速版偵測模型 (comic-text-detector.opt.onnx) |
+| DETECTOR_RECT | 1 | 0 = 偵測一律用 1024x1024；1 = 直式頁用 1024x768 等長方形輸入 (只在 CPU) |
+| MANGA_OCR_SPLIT | 1 | 0 = 不用拆開的 MangaOCR 解碼器 (decoder_cross / decoder_step) |
+| MANGA_OCR_ENC_BATCH | CPU 1 / GPU 64 | MangaOCR 編碼器每次處理幾張小圖。2026-12-11 實測 4 核 16 張 int8：16→1.69s、8→1.71s、4→1.61s、2→1.51s、**1→1.36s** |
+| ORT_SPIN | 0 | 1 = ONNX Runtime 執行緒等待時空轉 (ORT 原本預設)。0 時偵測 / OCR / LaMa 同時跑比較快，見 FEATURES.md |
 | APP_LOG | data/app.log | 日誌檔位置 (測試用暫存檔) |
 
 ## 測試
@@ -46,5 +53,15 @@
 uv run python -m unittest discover -s test
 ```
 (Windows 上會跳過用 shell 假伺服器的測試；沒下載模型時跳過真模型測試)
+
+含模型優化器的測試 (需要 onnx)：
+```
+uv run --with onnx python -m unittest discover -s test
+```
+
+產生加速版模型 (setup_models.ps1 會自動執行；模型更新後再跑一次)：
+```
+uv run --with onnx python pdf_translate/optimize_models.py
+```
 
 MangaOCR 速度 / 準確度 bench：在 pdf_translate/ 執行 `uv run python ../test/bench_manga_ocr.py`

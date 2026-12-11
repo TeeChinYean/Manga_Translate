@@ -25,6 +25,20 @@ _FAKE_ADAPTERS = ("microsoft basic", "remote", "virtual", "parsec", "displaylink
                   "hyper-v", "indirect")
 
 
+def ort_quiet_threads(opts):
+    """Make an ONNX Runtime session's worker threads sleep, not spin, while they wait for work.
+    Detector, MangaOCR and LaMa run at the same time (stream mode, parallel LaMa runs); spinning
+    threads then take CPU from each other. Measured 2026-12-11 on 4 cores, LaMa next to
+    detector + OCR: spinning 7.3 LaMa runs + 12.2 pages per minute, not spinning 10.7 + 18.7.
+    A model running alone loses up to ~15% (LaMa 2.95 s -> 3.44 s). ORT_SPIN=1 keeps spinning."""
+    if os.getenv("ORT_SPIN", "0") != "1":
+        try:
+            opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        except Exception:
+            pass
+    return opts
+
+
 def cpu_only_forced() -> bool:
     return os.getenv("CPU_ONLY", "").strip().lower() in ("1", "true", "yes", "on")
 

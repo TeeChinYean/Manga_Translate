@@ -3,6 +3,7 @@
 #   comic-text-detector  -> pdf_translate\data\models\onnx\comic-text-detector.onnx  (~95 MB)
 #   LaMa inpainting      -> pdf_translate\data\models\onnx\lama_fp32.onnx           (~208 MB)
 #   MangaOCR (ONNX)      -> pdf_translate\data\models\manga-ocr-onnx\               (~460 MB + ~117 MB int8)
+# Then pdf_translate\optimize_models.py writes faster copies next to them (~230 MB, needs uv).
 #
 #   powershell -ExecutionPolicy Bypass -File setup_models.ps1
 # Files that already exist are skipped.
@@ -38,6 +39,15 @@ foreach ($f in "encoder_model_int8.onnx", "decoder_model_int8.onnx") {
     try { Get-File "https://huggingface.co/onnx-community/manga-ocr-base-ONNX/resolve/main/onnx/$f" (Join-Path $Mocr $f) }
     catch { Write-Host "  skip  $f ($($_.Exception.Message)) - the fp32 model is used" -ForegroundColor DarkYellow }
 }
+
+Write-Host "[+] Faster copies of the detector and the MangaOCR decoder (optional, same results)" -ForegroundColor Yellow
+try {
+    Push-Location $Root
+    & uv run --with onnx python (Join-Path "pdf_translate" "optimize_models.py")
+    if ($LASTEXITCODE -ne 0) { throw "exit code $LASTEXITCODE" }
+}
+catch { Write-Host "  skip  optimize_models.py ($($_.Exception.Message)) - the downloaded models are used" -ForegroundColor DarkYellow }
+finally { Pop-Location }
 
 Write-Host ""
 Write-Host "Done." -ForegroundColor Cyan

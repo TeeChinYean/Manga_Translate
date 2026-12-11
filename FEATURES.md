@@ -435,3 +435,21 @@
 - 相关测试：tests/test_text_ink.py（10 项，已加入 pre-commit）
 - 状态：Done
 
+### [全局] 加速版模型 + ORT 執行緒不空轉（2026-12-11）
+- 說明：不換模型、不重新量化，只減少重複計算。`setup_models.ps1` 最後會執行 `pdf_translate/optimize_models.py`（需要 `uv run --with onnx`，約 230 MB）。沒有這些檔案時照舊使用下載的模型。
+  - 偵測：去掉沒用到的 `det` 輸出（blk / seg 完全相同）；直式頁用 1024x768 等長方形輸入，不再補成 1024x1024（權重共用 `comic-text-detector.opt.data`）。只在 CPU 使用。
+  - MangaOCR：解碼器拆成 `decoder_cross`（每張圖算一次 cross-attention 的 key / value）+ `decoder_step`（每個字一次）。logits 相同（int8 逐位相同）。CPU 上編碼器改成一次一張。
+  - ORT 執行緒等待時不空轉（`core/hardware.py: ort_quiet_threads`，偵測 / OCR / LaMa 都套用）。stream 模式三個模型同時跑時不再互搶 CPU。
+- 涉及檔案：`pdf_translate/optimize_models.py`（新增）、`core/extractor.py`、`core/manga_ocr_onnx.py`、`core/hardware.py`、`core/renderer.py`、`setup_models.ps1`、`test/test_model_opt.py`
+- 實測（Linux VM 4 核、純 CPU、第5巻）：
+  | 項目 | 之前 | 之後 |
+  |---|---|---|
+  | 偵測 25 頁 | 34.3 s | 17.7 s |
+  | MangaOCR 222 框 | 44.0 s | 36.7 s |
+  | 擷取 25 頁合計 | 81.2 s | 57.9 s |
+  | 擷取 15 頁 + 重繪 10 頁同時跑（模擬 stream） | 94.0 s | 58.9 s |
+  | 重繪 10 頁單獨跑 | 28.5 s | 31.9 s（不空轉的代價） |
+- 結果差異：長方形輸入時，信心度在門檻 (0.35) 邊緣的框偶爾多一個或少一個（62 頁中 3 頁各差 1 框），其餘框位置相差 < 3px。編碼器一次一張後，int8 的量化範圍變成每張圖各自計算，少數難辨識的句子文字會不同；合成測試準確率一樣（94%）。
+- 開關：`DETECTOR_OPT=0`、`DETECTOR_RECT=0`、`MANGA_OCR_SPLIT=0`、`MANGA_OCR_ENC_BATCH=16`、`ORT_SPIN=1` 可各自還原。
+- 還沒做（量過，收益較小）：解碼器 self-attention 的 KV cache（OCR 再省約 20%）。LaMa 佔重繪 88%（Conv 為主，3 s / 次），圖優化等級與執行緒空轉都幫不上。
+- 狀態：Done（尚未在 Windows + GPU 上實跑；Windows 上請重新執行一次 `setup_models.ps1`，檔案已由本次工作產生在 data/models/）

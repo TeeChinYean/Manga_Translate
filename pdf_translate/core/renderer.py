@@ -289,6 +289,8 @@ def _get_lama_session():
                         opts = ort.SessionOptions()
                         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
                         opts.intra_op_num_threads = LAMA_THREADS
+                        from core.hardware import ort_quiet_threads
+                        ort_quiet_threads(opts)
                         # LaMa runs on CPU to guarantee FFC DFT node numerical stability
                         t_load = time.time()
                         _LAMA_SESSION = _OnnxLamaSession(ort.InferenceSession(
