@@ -1655,6 +1655,8 @@ async def set_tuning(req: TuneRequest, request: Request):
     state = tuning_state()
     if llm_ok is not None:
         state["llm_restarted"] = llm_ok
+    # load the models again now, so the next task does not pay the cold load (LaMa: 14-24 s on Windows)
+    asyncio.ensure_future(preload_all_models())
     logger.info(f"[Tune] {state}")
     return state
 

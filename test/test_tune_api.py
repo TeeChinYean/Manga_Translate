@@ -22,8 +22,9 @@ class TuneApiTests(unittest.TestCase):
                       ex.EXTRACT_WORKERS, ex.EXTRACT_WORKERS_SERIAL, ex.OCR_CROP_SCALE, main.RENDER_CONCURRENCY)
         self.env = {k: os.environ.get(k) for k in main.TUNE_ENV}
         patches = [mock.patch.object(ex, "unload_models"), mock.patch.object(R, "unload_models"),
-                   mock.patch.object(main, "status_db", {})]
-        self.unload_ex, self.unload_r, _ = [p.start() for p in patches]
+                   mock.patch.object(main, "status_db", {}),
+                   mock.patch.object(main, "preload_all_models", new=mock.AsyncMock())]
+        self.unload_ex, self.unload_r, _, self.preload = [p.start() for p in patches]
         for p in patches:
             self.addCleanup(p.stop)
 
@@ -53,6 +54,7 @@ class TuneApiTests(unittest.TestCase):
             self.assertEqual(state["env"]["DETECTOR_THREADS"], "3")
             self.unload_ex.assert_called_once_with(True)
             self.unload_r.assert_called_once()
+            self.preload.assert_called_once()                      # models are loaded again right away
             with R._lama_slot():                                   # the new semaphore works
                 pass
             self.assertEqual(self.client.post("/api/v1/debug/tune", json={"env": {"ORT_SPIN": ""}}).status_code, 200)
