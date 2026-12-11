@@ -122,7 +122,10 @@ _LAMA_TORCH_PATHS = [
 # DirectML fails on all three; ONNX CUDA is 0.29 s/window but +1109 MB VRAM (too big next to
 # the LLM on 4 GB), so GPU stays on the torch child. LAMA_ONNX_MODEL=<file in data/models/onnx>.
 _LAMA_ONNX_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "models", "onnx")
-_LAMA_ONNX_CANDIDATES = ["lama_fp32.onnx", "lama.onnx"]
+# lama_dyn.onnx (optimize_models.py): the same graph with a free input size, so a small region
+# runs in a small window instead of always 512x512. LAMA_DYNAMIC=0 ignores it.
+LAMA_DYNAMIC = os.getenv("LAMA_DYNAMIC", "1") != "0"
+_LAMA_ONNX_CANDIDATES = (["lama_dyn.onnx"] if LAMA_DYNAMIC else []) + ["lama_fp32.onnx", "lama.onnx"]
 
 
 def _lama_onnx_path():
@@ -148,6 +151,8 @@ class _OnnxLamaSession:
         img = next((i for i in ins if len(i.shape) > 1 and i.shape[1] == 3), ins[0])
         msk = next(i for i in ins if i is not img)
         self.img_name, self.mask_name = img.name, msk.name
+        # free height / width (lama_dyn.onnx): windows smaller than 512 are allowed
+        self.dynamic = len(img.shape) == 4 and not isinstance(img.shape[2], int) and not isinstance(img.shape[3], int)
 
     def run(self, output_names, feeds):
         y = self.sess.run(output_names, {self.img_name: feeds["l_image_"],
@@ -882,7 +887,11 @@ def _fast_telea_inpaint(img_pil: Image.Image, mask_pil: Image.Image) -> Image.Im
     return Image.fromarray(inpainted_rgb)
 
 
-LAMA_SIZE = 512          # fixed input size of lama.onnx
+LAMA_SIZE = 512          # input size of lama.onnx (largest window side with lama_dyn.onnx)
+# lama_dyn.onnx only: smallest window side. LaMa was trained on 256x256 crops; cost grows with
+# the window area (4 CPU cores: 512x512 2.7 s, 384x384 1.5 s, 256x256 0.7 s). 512 = old windows.
+LAMA_MIN_SIDE = min(LAMA_SIZE, max(128, int(os.getenv("LAMA_MIN_SIDE", "256"))))
+LAMA_SIDE_STEP = 32      # window sides are multiples of this (the model needs multiples of 8)
 LAMA_CONTEXT_PAD = 48   # surrounding context (px) given to LaMa around each masked region
 LAMA_MERGE_PX = 24      # strokes closer than this are treated as one region
 LAMA_MAX_GROUP = 768    # max side of a merged crop; >512 is downscaled uniformly (<=1.5x). Fewer LaMa calls.
@@ -938,6 +947,54 @@ def _expand_to_window(x0: int, y0: int, x1: int, y1: int, img_w: int, img_h: int
     return x0, y0, x1, y1
 
 
+def _lama_plan(x0: int, y0: int, x1: int, y1: int, img_w: int, img_h: int) -> tuple:
+    """
+    Window for one region with lama_dyn.onnx: (x0, y0, x1, y1, model_w, model_h).
+    A region up to LAMA_SIZE keeps its resolution; each window side is the region side, at least
+    LAMA_MIN_SIDE, rounded up to LAMA_SIDE_STEP. A larger region is scaled down uniformly so its
+    long side is LAMA_SIZE (as before), and the window is no longer padded to a square.
+    """
+    bw, bh = max(1, x1 - x0), max(1, y1 - y0)
+    s = min(1.0, LAMA_SIZE / max(bw, bh))
+
+    def side(b, limit):
+        t = int(np.ceil(max(LAMA_MIN_SIDE, b * s) / LAMA_SIDE_STEP)) * LAMA_SIDE_STEP
+        t = min(LAMA_SIZE, t)
+        return t, min(limit, int(round(t / s)))          # model pixels, image pixels
+
+    def place(a0, a1, size, limit):
+        n0 = max(0, min((a0 + a1) // 2 - size // 2, limit - size))
+        return n0, n0 + size
+
+    tw, ww = side(bw, img_w)
+    th, wh = side(bh, img_h)
+    wx0, wx1 = place(x0, x1, ww, img_w)
+    wy0, wy1 = place(y0, y1, wh, img_h)
+    return wx0, wy0, wx1, wy1, tw, th
+
+
+def _lama_inpaint_window(session, crop_rgb: np.ndarray, crop_mask: np.ndarray, tw: int, th: int) -> np.ndarray:
+    """Run LaMa (free input size) on one window at tw x th model pixels, then undo the fit."""
+    h, w = crop_rgb.shape[:2]
+    if (w, h) == (tw, th):
+        img_in, mask_in, fit = crop_rgb, crop_mask, "same"
+    elif w <= tw and h <= th:
+        # page smaller than the window: mirror the border, never stretch
+        img_in = cv2.copyMakeBorder(crop_rgb, 0, th - h, 0, tw - w, cv2.BORDER_REFLECT_101)
+        mask_in = cv2.copyMakeBorder(crop_mask, 0, th - h, 0, tw - w, cv2.BORDER_CONSTANT, value=0)
+        fit = "pad"
+    else:
+        img_in = cv2.resize(crop_rgb, (tw, th), interpolation=cv2.INTER_AREA)
+        mask_in = cv2.resize(crop_mask, (tw, th), interpolation=cv2.INTER_NEAREST)
+        fit = "scale"
+    out = _lama_run(session, img_in, mask_in)
+    if fit == "pad":
+        return out[:h, :w]
+    if fit == "scale":
+        return cv2.resize(out, (w, h), interpolation=cv2.INTER_CUBIC)
+    return out
+
+
 def _lama_inpaint_crop(session, crop_rgb: np.ndarray, crop_mask: np.ndarray) -> np.ndarray:
     """Run LaMa on one crop: pad to square (reflect), uniform resize to LAMA_SIZE, then undo."""
     h, w = crop_rgb.shape[:2]
@@ -952,6 +1009,16 @@ def _lama_inpaint_crop(session, crop_rgb: np.ndarray, crop_mask: np.ndarray) -> 
         mask_in = cv2.resize(sq_mask, (LAMA_SIZE, LAMA_SIZE), interpolation=cv2.INTER_NEAREST)
     else:
         img_in, mask_in = sq_img, sq_mask
+    out = _lama_run(session, img_in, mask_in)
+
+    if side != LAMA_SIZE:
+        interp = cv2.INTER_CUBIC if side > LAMA_SIZE else cv2.INTER_AREA
+        out = cv2.resize(out, (side, side), interpolation=interp)
+    return out[:h, :w]
+
+
+def _lama_run(session, img_in: np.ndarray, mask_in: np.ndarray) -> np.ndarray:
+    """One LaMa call on a prepared window (uint8 HxWx3 + uint8 HxW mask) -> uint8 HxWx3."""
     mask_in = cv2.dilate(mask_in, cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2)), iterations=1)
 
     lama_mask_in = (mask_in > 0).astype(np.float32)[None, None, ...]
@@ -967,12 +1034,7 @@ def _lama_inpaint_crop(session, crop_rgb: np.ndarray, crop_mask: np.ndarray) -> 
         lama_out = session.run(None, {'l_image_': lama_img_in, 'l_mask_': lama_mask_in})[0]
         _rstat("lama_run", time.time() - t_run)
     _rstat("lama_wait", t_run - t_wait, n=0)
-    out = np.clip(lama_out[0].transpose((1, 2, 0)), 0, 255).astype(np.uint8)
-
-    if side != LAMA_SIZE:
-        interp = cv2.INTER_CUBIC if side > LAMA_SIZE else cv2.INTER_AREA
-        out = cv2.resize(out, (side, side), interpolation=interp)
-    return out[:h, :w]
+    return np.clip(lama_out[0].transpose((1, 2, 0)), 0, 255).astype(np.uint8)
 
 
 FLAT_RING_PX = 5        # ring just outside a hole used to test for a flat background
@@ -1150,9 +1212,14 @@ def _lama_inpaint(img_pil: Image.Image, mask_pil: Image.Image) -> Image.Image:
 
         h, w = img_np.shape[:2]
         result = img_np.copy()
-        windows = []
+        dynamic = bool(getattr(session, "dynamic", False))
+        windows, sizes = [], {}
         for (x0, y0, x1, y1) in _lama_regions(mask_bin, w, h):
-            x0, y0, x1, y1 = _expand_to_window(x0, y0, x1, y1, w, h)
+            if dynamic:
+                x0, y0, x1, y1, tw, th = _lama_plan(x0, y0, x1, y1, w, h)
+                sizes[(x0, y0, x1, y1)] = (tw, th)
+            else:
+                x0, y0, x1, y1 = _expand_to_window(x0, y0, x1, y1, w, h)
             if np.any(mask_bin[y0:y1, x0:x1]):
                 windows.append((x0, y0, x1, y1))
 
@@ -1164,6 +1231,8 @@ def _lama_inpaint(img_pil: Image.Image, mask_pil: Image.Image) -> Image.Image:
         def _heal(win):
             x0, y0, x1, y1 = win
             # Input = original pixels; every masked pixel in the window is inpainted anyway.
+            if dynamic:
+                return _lama_inpaint_window(session, img_np[y0:y1, x0:x1], mask_bin[y0:y1, x0:x1], *sizes[win])
             return _lama_inpaint_crop(session, img_np[y0:y1, x0:x1], mask_bin[y0:y1, x0:x1])
 
         # Regions of one page run concurrently (bounded globally by _LAMA_RUN_SEM), so a page

@@ -479,3 +479,16 @@
 - 實作要點：先寫暫存檔再取代，避免寫到一半；最多 2000 條；任務開始時 `set_active_series` 會重新讀檔。
 - 相關測試：`test/test_terms_api.py`（5 個）。頁面邏輯另用 jsdom 跑過一次（開啟 / 新增 / 篩選 / 儲存 / 紅框），沒有錯誤；版面外觀沒有在真的瀏覽器看過。
 - 狀態：Done（待在瀏覽器確認外觀）
+
+### [Render] LaMa 任意輸入大小：小區域用小視窗（2026-12-11）
+- 說明：`lama_fp32.onnx` 只是把輸入宣告成固定 512x512，圖本身（DFT 用 Shape / Range 當場算）可以吃任意大小。`optimize_models.py` 產生 `lama_dyn.onnx`（高、寬改成自由；512x512 時輸出和原模型完全相同）。重繪時每個區域的視窗 = 區域大小，每邊至少 `LAMA_MIN_SIDE`（預設 256，LaMa 訓練時就是 256x256），取 32 的倍數；長條區域不再補成正方形；超過 512 的區域照舊等比縮小。
+- 涉及檔案：`pdf_translate/optimize_models.py`（`free_input_size`、`optimize_lama`）、`core/renderer.py`（`_lama_plan`、`_lama_inpaint_window`、`_lama_run`、`_OnnxLamaSession.dynamic`）、`test/test_lama_window.py`
+- 實測（Linux VM 4 核，第5巻）：
+  | 項目 | 固定 512 | 任意大小（最小 256） |
+  |---|---|---|
+  | 單次 LaMa：512x512 / 384x384 / 256x256 | 2.7 s | 2.7 / 1.5 / 0.7 s |
+  | 重繪 6-15 頁（8 次 LaMa） | 29.2 s | 15.0 s |
+  | 重繪 16-30 頁（8 次 LaMa） | 32.7 s | 15.6 s |
+- 畫質：把 16 個區域的新舊結果並排看過（網點、深色底、白底氣泡、大區域）。補出來的紋理和 512 視窗不一樣，但沒有看出哪一邊比較差；最小邊 320 / 384 也試過，肉眼差不多。整頁輸出（第 11、17、28 頁）正常。
+- 開關：`LAMA_DYNAMIC=0` 回到固定 512；`LAMA_MIN_SIDE=384` 或 `512` 用較大的視窗。
+- 狀態：Done（尚未在 Windows 上實跑；`lama_dyn.onnx` 已產生在 data/models/onnx/）

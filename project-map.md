@@ -39,6 +39,7 @@ flowchart LR
   SETUP -.-> LL
   SMOD --> OPT
   OPT -.->|"opt*.onnx / decoder_cross / decoder_step / decoder_cached"| EXT & MOCR
+  OPT -.->|"lama_dyn.onnx"| REN
   MOCR --> HW
   MAIN --> UI & AUTH
   MAIN --> ENG & EXT & REN & DOC & TC & FON & HW & GPU & ASYNC
@@ -59,7 +60,7 @@ flowchart LR
 | 翻譯 (含跨批次上下文) | core/engine.py, core/local_translator.py, core/text_check.py |
 | 擷取 / OCR | core/extractor.py, core/manga_ocr_onnx.py, core/manga_worker.py (torch 可選) |
 | 安裝 | setup_env.ps1, setup_models.ps1, setup_llama.ps1, pyproject.toml, uv.lock |
-| 模型加速 (偵測裁剪 / 長方形輸入、OCR 解碼器拆開 + KV cache、ORT 不空轉) | pdf_translate/optimize_models.py, core/extractor.py, core/manga_ocr_onnx.py, core/hardware.py, core/renderer.py, setup_models.ps1 |
+| 模型加速 (偵測裁剪 / 長方形輸入、OCR 解碼器拆開 + KV cache、LaMa 任意輸入大小、ORT 不空轉) | pdf_translate/optimize_models.py, core/extractor.py, core/manga_ocr_onnx.py, core/hardware.py, core/renderer.py, setup_models.ps1 |
 | 消字 / 排版 | core/renderer.py, core/lama_worker.py, core/fonts.py |
 | 顯存調度 | core/gpu_budget.py, core/hardware.py |
 | Excel 台本 / 校對 | core/document_skill.py |

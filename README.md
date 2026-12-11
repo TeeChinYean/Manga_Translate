@@ -129,7 +129,7 @@ powershell -ExecutionPolicy Bypass -File setup_env.ps1      # uv 建 .venv（会
 powershell -ExecutionPolicy Bypass -File setup_models.ps1   # 气泡检测 + LaMa + MangaOCR，全是 ONNX（约 760 MB）
 powershell -ExecutionPolicy Bypass -File setup_llama.ps1    # llama.cpp + Qwen（见下）
 ```
-OCR / 消字全部用 ONNX Runtime（Windows 上是 DirectML，N 卡 / A 卡 / Intel 都能用 GPU）。`setup_models.ps1` 最后会自动生成加速版模型（`pdf_translate/optimize_models.py`：结果不变，CPU 上气泡检测约快 45%、OCR 约快 40%）；以前装过的话再跑一次 `setup_models.ps1` 即可。旧的 PyTorch 路线仍可选：`setup_env.ps1 -Torch`。
+OCR / 消字全部用 ONNX Runtime（Windows 上是 DirectML，N 卡 / A 卡 / Intel 都能用 GPU）。`setup_models.ps1` 最后会自动生成加速版模型（`pdf_translate/optimize_models.py`：结果不变，CPU 上气泡检测约快 45%、OCR 约快 40%、LaMa 消字约快 60%）；以前装过的话再跑一次 `setup_models.ps1` 即可。旧的 PyTorch 路线仍可选：`setup_env.ps1 -Torch`。
 
 ### 本地 Qwen：一键下载 llama.cpp + 模型（不需要 Docker）
 ```powershell

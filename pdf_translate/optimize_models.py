@@ -12,6 +12,10 @@ comic-text-detector (data/models/onnx/):
   comic-text-detector.opt-<H>x<W>.onnx  same graph for a rectangular input, so a portrait page
                                         is not padded to 1024x1024 (weights shared through
                                         comic-text-detector.opt.data)
+LaMa (data/models/onnx/):
+  lama_dyn.onnx                         lama_fp32.onnx with a free input height / width (the
+                                        graph itself never needed 512x512). The renderer then
+                                        uses a small window for a small region.
 MangaOCR (data/models/manga-ocr-onnx/):
   decoder_cross[_int8].onnx             cross-attention keys / values of the image, run once
   decoder_step[_int8].onnx              one decoding step that takes them as inputs
@@ -20,7 +24,8 @@ MangaOCR (data/models/manga-ocr-onnx/):
                                         new token per call, not the whole line again
 
 Measured on 4 CPU cores (2026-12-11): detector 1.14 s -> 0.89 s (pruned) -> ~0.66 s (1024x768);
-MangaOCR decoder ~45% less time per line (split), ~3x fewer ms per step with the cache.
+MangaOCR decoder ~45% less time per line (split), ~3x fewer ms per step with the cache;
+LaMa 512x512 2.7 s, 384x384 1.5 s, 256x256 0.7 s per call.
 """
 import math
 import os
@@ -204,6 +209,71 @@ def optimize_detector(onnx_dir: str = ONNX_DIR, force: bool = False, log=print) 
     return True
 
 
+# ── LaMa ──────────────────────────────────────────────────────────────────────
+LAMA_SRC = "lama_fp32.onnx"
+LAMA_DYN = "lama_dyn.onnx"
+
+
+def free_input_size(model) -> int:
+    """Declare height / width of every 4-D graph input as free. Returns how many inputs changed."""
+    n = 0
+    for i in model.graph.input:
+        dims = i.type.tensor_type.shape.dim
+        if len(dims) == 4:
+            for d, name in ((dims[2], "height"), (dims[3], "width")):
+                d.ClearField("dim_value")
+                d.dim_param = name
+            n += 1
+    for o in model.graph.output:
+        for d in list(o.type.tensor_type.shape.dim)[2:]:
+            d.ClearField("dim_value")
+    del model.graph.value_info[:]
+    return n
+
+
+def optimize_lama(onnx_dir: str = ONNX_DIR, force: bool = False, log=print) -> bool:
+    import onnx
+    import onnxruntime as ort
+    src, dst = os.path.join(onnx_dir, LAMA_SRC), os.path.join(onnx_dir, LAMA_DYN)
+    if not os.path.isfile(src):
+        log(f"  skip  {LAMA_SRC} not found")
+        return False
+    if _fresh(dst, src) and not force:
+        log(f"  ok    {LAMA_DYN}")
+        return True
+    model = onnx.load(src)
+    if free_input_size(model) != 2:
+        log(f"  skip  {LAMA_SRC}: expected an image and a mask input")
+        return False
+    onnx.save_model(model, dst + ".part")
+    del model
+    try:
+        opts = ort.SessionOptions()
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL     # as the renderer loads it
+        old = ort.InferenceSession(src, opts, providers=["CPUExecutionProvider"])
+        new = ort.InferenceSession(dst + ".part", opts, providers=["CPUExecutionProvider"])
+        names = {len(i.shape) > 1 and i.shape[1] == 3: i.name for i in old.get_inputs()}   # True: image, False: mask
+        rng = np.random.default_rng(0)
+
+        def feeds(h, w):
+            mask = np.zeros((1, 1, h, w), dtype=np.float32)
+            mask[:, :, h // 3: h // 2, w // 3: 2 * w // 3] = 1.0
+            return {names[True]: rng.random((1, 3, h, w), dtype=np.float32) * (1 - mask), names[False]: mask}
+        f = feeds(512, 512)
+        if np.abs(old.run(None, f)[0] - new.run(None, f)[0]).max() > 1e-3:
+            raise RuntimeError("512x512 output differs from the original")
+        small = new.run(None, feeds(256, 288))[0]
+        if small.shape != (1, 3, 256, 288) or not np.isfinite(small).all():
+            raise RuntimeError(f"256x288 window gives {small.shape}")
+    except Exception as e:
+        os.remove(dst + ".part")
+        log(f"  skip  {LAMA_DYN}: {e}")
+        return False
+    _replace(dst + ".part", dst)
+    log(f"  made  {LAMA_DYN} (same output at 512x512; smaller windows allowed)")
+    return True
+
+
 # ── MangaOCR decoder ──────────────────────────────────────────────────────────
 def split_decoder(model):
     """Split decoder(input_ids, encoder_hidden_states) into
@@ -364,6 +434,8 @@ def main(argv=None) -> int:
         return 1
     print("[optimize] speech-bubble detector")
     optimize_detector(force=force)
+    print("[optimize] LaMa")
+    optimize_lama(force=force)
     print("[optimize] MangaOCR decoder")
     optimize_manga_decoder(force=force)
     return 0

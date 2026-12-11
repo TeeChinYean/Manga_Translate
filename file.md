@@ -13,7 +13,7 @@
 **pdf_translate/**
 - main.py — FastAPI `app`；路由 `/`, `/api/v1/translate/*`, `/api/v1/edit/*`, `/api/v1/preview/render`, `/api/v1/fonts`, `/api/v1/terms` (GET / PUT), `/api/v1/download/{filename}`
 - download_model.py, export_onnx.py — 模型下載 / ONNX 匯出
-- optimize_models.py — prune_outputs, rect_variant, optimize_detector, split_decoder, cache_decoder, optimize_manga_decoder, main (產生加速版模型)
+- optimize_models.py — prune_outputs, rect_variant, optimize_detector, free_input_size, optimize_lama, split_decoder, cache_decoder, optimize_manga_decoder, main (產生加速版模型)
 - templates/index.html — 網頁介面 (含術語表編輯視窗：termsOpen, termsSave, termsAddRow, termsCollect)
 
 **pdf_translate/core/**
@@ -24,7 +24,7 @@
 - pipeline.py — run_pipeline, cancel_task
 - async_stages.py — run_three_stage_pipeline, PipelineCancelled
 - extractor.py — prepare_extract_devices, _detector_input_size, _rect_detector, _run_comic_detector, OCR / 偵測函式
-- renderer.py — preload_lama, LaMa sessions, 排版
+- renderer.py — preload_lama, LaMa sessions, _lama_regions, _lama_plan, _lama_inpaint_window, _lama_inpaint_crop, _lama_run, _lama_inpaint, 排版
 - local_translator.py — LocalTranslator, get_local_translator
 - text_check.py — check_and_fix, find_issues …
 - document_skill.py — LocalDocumentSkill, read_corrections …
@@ -52,6 +52,7 @@
 - test_manga_gpu_fallback.py — MangaOCR GPU 失敗改 CPU
 - test_gpu_budget.py — 4GB 卡上 LLM 旁邊的 GPU 分配
 - test_pipeline_speed.py — stream 模式選擇、LaMa 讓出 CPU、下載檔刪除重試
+- test_lama_window.py — LaMa 視窗大小 (最小 / 長方形 / 縮小 / 不超出頁面)、只改遮罩內像素、固定模型仍用 512、優化器 (需 onnx)
 - test_terms_api.py — 術語檔讀寫、無效詞條、同系列共用、/api/v1/terms
 - test_dialogue_context.py — 下一批翻譯帶上前幾句、關閉 / 換任務 / 重譯時不帶
 - test_model_opt.py — 加速版模型：偵測輸入大小 / 座標換算 / 失敗退回、MangaOCR 拆開 / 帶 cache 的解碼器結果相同、ORT 不空轉、優化器 (需 onnx)
