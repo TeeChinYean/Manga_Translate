@@ -1581,6 +1581,33 @@ def estimate_font_sizes(req: "FontSizeRequest") -> dict:
             for bid, (blk, est) in blocks.items()}
 
 
+class TermItem(BaseModel):
+    src: str = ""
+    dst: str = ""
+
+
+class TermsRequest(BaseModel):
+    name: str                      # PDF file name or series name
+    terms: List[TermItem] = []
+
+
+@app.get("/api/v1/terms")
+async def get_series_terms(name: str = ""):
+    """Curated terms (names, places ...) of the series a PDF file name belongs to."""
+    from core.engine import read_series_terms
+    return read_series_terms(name)
+
+
+@app.put("/api/v1/terms")
+async def put_series_terms(req: TermsRequest):
+    """Save the term list of a series; used from the next translation task on."""
+    from core.engine import write_series_terms
+    try:
+        return await asyncio.to_thread(write_series_terms, req.name, [{"src": t.src, "dst": t.dst} for t in req.terms])
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @app.get("/api/v1/fonts")
 async def get_fonts():
     """Fonts the translation can be lettered with: [{"id", "name"}], "" = automatic."""

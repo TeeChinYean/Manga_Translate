@@ -472,3 +472,10 @@
   | 擷取 15 頁 + 重繪 10 頁同時跑 | 94.0 s | 58.9 s | 50.6 s |
 - 結果差異：fp32 的 logits 相同。int8 每次呼叫各自量測數值範圍，logits 相差 < 0.3；224 句中 7 句文字不同（都是原本就難辨識的句子，有好有壞），合成測試 50 句全部相同（準確率 94%）。
 - 狀態：Done（尚未在 Windows 上實跑；檔案已產生在 data/models/manga-ocr-onnx/）
+
+### [Home] 網頁內編輯術語表（2026-12-11）
+- 說明：選好 PDF 後，「📖 编辑角色名 / 专有名词」會打開該系列的術語表（`data/terms/<系列>.json`，同系列每一巻共用）。可新增 / 刪除 / 篩選 / 儲存。翻譯器不會使用的詞條（原文太短、純數字、原文和譯名相同）用紅框標出，儲存時不寫入。下一次翻譯開始時生效（進行中的任務不受影響）。
+- 涉及檔案：`templates/index.html`（`termsEditor`、`termsOpen`、`termsSave`）、`main.py`（`GET / PUT /api/v1/terms`）、`core/engine.py`（`series_terms_path`、`read_series_terms`、`write_series_terms`）、`test/test_terms_api.py`
+- 實作要點：先寫暫存檔再取代，避免寫到一半；最多 2000 條；任務開始時 `set_active_series` 會重新讀檔。
+- 相關測試：`test/test_terms_api.py`（5 個）。頁面邏輯另用 jsdom 跑過一次（開啟 / 新增 / 篩選 / 儲存 / 紅框），沒有錯誤；版面外觀沒有在真的瀏覽器看過。
+- 狀態：Done（待在瀏覽器確認外觀）

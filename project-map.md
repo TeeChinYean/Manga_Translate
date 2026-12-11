@@ -63,3 +63,4 @@ flowchart LR
 | 消字 / 排版 | core/renderer.py, core/lama_worker.py, core/fonts.py |
 | 顯存調度 | core/gpu_budget.py, core/hardware.py |
 | Excel 台本 / 校對 | core/document_skill.py |
+| 術語表編輯 (網頁) | templates/index.html (termsEditor), pdf_translate/main.py (/api/v1/terms), core/engine.py (read_series_terms, write_series_terms), data/terms/<系列>.json |

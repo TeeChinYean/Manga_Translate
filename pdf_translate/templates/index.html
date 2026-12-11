@@ -967,6 +967,20 @@
             border: 1px solid rgba(99, 102, 241, 0.3);
             white-space: nowrap;
         }
+        /* ── Glossary editor (names / terms of one series) ── */
+        .terms-overlay { position: fixed; inset: 0; z-index: 2100; background: rgba(8, 9, 13, 0.82); display: none; align-items: center; justify-content: center; }
+        .terms-overlay.open { display: flex; }
+        .terms-panel { width: min(720px, 94vw); max-height: 88vh; display: flex; flex-direction: column; gap: 10px; padding: 18px; border-radius: 12px; background: #12141d; border: 1px solid var(--border-color); }
+        .terms-panel h3 { margin: 0; font-size: 1.05rem; }
+        .terms-hint { font-size: 0.8rem; color: var(--text-secondary); }
+        .terms-rows { overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 4px; }
+        .terms-row { display: flex; gap: 6px; align-items: center; }
+        .terms-row input { flex: 1; min-width: 0; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border-color); background: rgba(255, 255, 255, 0.05); color: inherit; font-size: 0.9rem; }
+        .terms-row.invalid input { border-color: rgba(239, 68, 68, 0.6); }
+        .terms-row button { padding: 4px 10px; border-radius: 6px; border: 1px solid var(--border-color); background: transparent; color: inherit; cursor: pointer; }
+        .terms-actions { display: flex; gap: 8px; align-items: center; }
+        .terms-actions .btn { padding: 8px 16px; font-size: 0.85rem; width: auto; }
+        .terms-actions .terms-sep { flex: 1; }
         /* ── Box editor (adjust detection boxes after translation) ── */
         .be-overlay { position: fixed; inset: 0; z-index: 2000; background: #08090d; display: none; flex-direction: column; }
         .be-overlay.open { display: flex; }
@@ -1090,6 +1104,12 @@
                 <div class="control-group" data-translate-only>
                     <label for="fontFace">译文字体 (Font)</label>
                     <select id="fontFace"><option value="" selected style="color:black">自动（默认）</option></select>
+                </div>
+
+                <!-- Names / terms of this series (data/terms/<series>.json) -->
+                <div class="control-group" data-translate-only>
+                    <label for="termsOpenBtn">术语表 (Glossary)</label>
+                    <button class="btn" id="termsOpenBtn" type="button" disabled style="padding: 8px 14px; font-size: 0.85rem;">📖 编辑角色名 / 专有名词</button>
                 </div>
 
                 <!-- Live Inpaint Tuning Bar Trigger -->
@@ -1355,6 +1375,24 @@
     </aside>
 
     <!-- Box editor: adjust detection boxes / translations after translation, then re-render -->
+    <div class="terms-overlay" id="termsEditor" role="dialog" aria-label="术语表">
+        <div class="terms-panel">
+            <h3>📖 术语表：<span id="termsSeries"></span></h3>
+            <div class="terms-hint">左边填原文（日文 / 罗马字），右边填统一的中文译名。同一系列的每一卷共用这张表，下一次翻译开始时生效。红框的行不会被使用（原文太短、纯数字、或原文和译名相同）。</div>
+            <div class="terms-actions">
+                <input type="text" id="termsFilter" placeholder="筛选…" style="flex: 1; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border-color); background: rgba(255,255,255,0.05); color: inherit;">
+                <button class="btn" id="termsAdd" type="button">＋ 新增一行</button>
+            </div>
+            <div class="terms-rows" id="termsRows"></div>
+            <div class="terms-actions">
+                <span class="terms-hint" id="termsStatus"></span>
+                <span class="terms-sep"></span>
+                <button class="btn" id="termsCancel" type="button">取消</button>
+                <button class="btn" id="termsSave" type="button">保存</button>
+            </div>
+        </div>
+    </div>
+
     <div class="be-overlay" id="boxEditor" role="dialog" aria-label="检测框编辑器">
         <div class="be-bar">
             <button class="btn be-tool active" id="beToolSelect" type="button" title="选择 / 拖动移动 / 拖角缩放">↖ 选择</button>
@@ -1486,6 +1524,94 @@
             }
         });
 
+        // ── Glossary editor: names / terms of the series of the chosen PDF ──
+        const termsUi = {
+            overlay: document.getElementById('termsEditor'), rows: document.getElementById('termsRows'),
+            status: document.getElementById('termsStatus'), filter: document.getElementById('termsFilter'),
+            openBtn: document.getElementById('termsOpenBtn'), name: ''
+        };
+
+        function termsAddRow(src = '', dst = '', valid = true, atTop = false) {
+            const row = document.createElement('div');
+            row.className = 'terms-row' + (valid ? '' : ' invalid');
+            const a = document.createElement('input'); a.type = 'text'; a.placeholder = '原文'; a.value = src; a.maxLength = 30;
+            const b = document.createElement('input'); b.type = 'text'; b.placeholder = '中文译名'; b.value = dst; b.maxLength = 30;
+            const del = document.createElement('button'); del.type = 'button'; del.textContent = '✕'; del.title = '删除这一行';
+            del.addEventListener('click', () => row.remove());
+            for (const el of [a, b]) el.addEventListener('input', () => row.classList.remove('invalid'));
+            row.append(a, b, del);
+            if (atTop) termsUi.rows.prepend(row); else termsUi.rows.append(row);
+            return row;
+        }
+
+        function termsCollect() {
+            return [...termsUi.rows.children].map(row => {
+                const [a, b] = row.querySelectorAll('input');
+                return { src: a.value.trim(), dst: b.value.trim() };
+            }).filter(t => t.src || t.dst);
+        }
+
+        async function termsOpen() {
+            if (!selectedFile) return;
+            termsUi.name = selectedFile.name;
+            termsUi.rows.replaceChildren();
+            termsUi.filter.value = '';
+            termsUi.status.textContent = '读取中…';
+            termsUi.overlay.classList.add('open');
+            try {
+                const res = await fetch('/api/v1/terms?name=' + encodeURIComponent(termsUi.name));
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const data = await res.json();
+                document.getElementById('termsSeries').textContent = data.series || termsUi.name;
+                for (const t of data.terms) termsAddRow(t.src, t.dst, t.valid);
+                const bad = data.terms.filter(t => !t.valid).length;
+                termsUi.status.textContent = `${data.terms.length} 条` + (bad ? `，其中 ${bad} 条不会被使用（红框）` : '');
+            } catch (err) {
+                termsUi.status.textContent = '读取失败：' + err.message;
+            }
+        }
+
+        async function termsSave() {
+            termsUi.status.textContent = '保存中…';
+            try {
+                const res = await fetch('/api/v1/terms', {
+                    method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name: termsUi.name, terms: termsCollect() })
+                });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const data = await res.json();
+                if (data.rejected.length) {
+                    const bad = new Set(data.rejected.map(t => t.src + '\u0000' + t.dst));
+                    for (const row of termsUi.rows.children) {
+                        const [a, b] = row.querySelectorAll('input');
+                        row.classList.toggle('invalid', bad.has(a.value.trim() + '\u0000' + b.value.trim()));
+                    }
+                    termsUi.status.textContent = `已保存 ${data.saved} 条；${data.rejected.length} 条没有保存（红框：原文太短、纯数字或和译名相同）`;
+                    return;
+                }
+                logToConsole(`[术语表] ${data.series}: 已保存 ${data.saved} 条，下一次翻译生效。`, 'success');
+                termsUi.overlay.classList.remove('open');
+            } catch (err) {
+                termsUi.status.textContent = '保存失败：' + err.message;
+            }
+        }
+
+        termsUi.openBtn.addEventListener('click', termsOpen);
+        document.getElementById('termsAdd').addEventListener('click', () => {
+            termsUi.filter.value = '';
+            for (const row of termsUi.rows.children) row.style.display = '';
+            termsAddRow('', '', true, true).querySelector('input').focus();
+        });
+        document.getElementById('termsCancel').addEventListener('click', () => termsUi.overlay.classList.remove('open'));
+        document.getElementById('termsSave').addEventListener('click', termsSave);
+        termsUi.filter.addEventListener('input', () => {
+            const q = termsUi.filter.value.trim().toLowerCase();
+            for (const row of termsUi.rows.children) {
+                const text = [...row.querySelectorAll('input')].map(i => i.value.toLowerCase()).join(' ');
+                row.style.display = !q || text.includes(q) ? '' : 'none';
+            }
+        });
+
         fileInput.addEventListener('change', (e) => {
             if (fileInput.files.length > 0) {
                 handleFileSelect(fileInput.files[0]);
@@ -1498,6 +1624,7 @@
                 return;
             }
             selectedFile = file;
+            termsUi.openBtn.disabled = false;
             uploadStatusText.textContent = `已选择: ${file.name}`;
             logToConsole(`[+] 成功载入源 PDF: ${file.name} (${(file.size / 1024 / 1024).toFixed(2)} MB)`, 'success');
             

@@ -542,6 +542,56 @@ def _safe_series_file(key: str) -> str:
     return safe or "_default"
 
 
+# ── Term file of one series, for the glossary editor in the web page ──────────
+MAX_SERIES_TERMS = 2000
+
+
+def series_terms_path(name_or_filename: str):
+    """(series key, path of its curated term file). ("", "") when the name gives no series."""
+    key = series_key_from_filename(name_or_filename) if name_or_filename else ""
+    if not key:
+        return "", ""
+    return key, os.path.join(_TERMS_DIR, _safe_series_file(key.casefold()) + ".json")
+
+
+def read_series_terms(name_or_filename: str) -> dict:
+    """Curated terms of a series as stored: {"series", "terms": [{"src", "dst", "valid"}]}.
+    Entries the translator ignores (single letters, digits, src == dst) are listed with valid=False."""
+    key, path = series_terms_path(name_or_filename)
+    terms = [{"src": k, "dst": v, "valid": _is_valid_term(k, v)}
+             for k, v in (_load_json_dict(path) if path else {}).items()
+             if isinstance(k, str) and isinstance(v, str)]
+    return {"series": key, "terms": terms}
+
+
+def write_series_terms(name_or_filename: str, terms) -> dict:
+    """Replace the curated terms of a series with `terms` ([{"src", "dst"}]). Entries the
+    translator would ignore are not saved and come back in "rejected". The running task keeps
+    its terms; the file is read again when the next task starts (set_active_series)."""
+    key, path = series_terms_path(name_or_filename)
+    if not key:
+        raise ValueError("no series name")
+    saved, rejected = {}, []
+    for item in list(terms or [])[:MAX_SERIES_TERMS]:
+        src = str((item or {}).get("src", "")).strip()
+        dst = str((item or {}).get("dst", "")).strip()
+        if not src and not dst:
+            continue
+        if _is_valid_term(src, dst):
+            saved[src] = dst
+        else:
+            rejected.append({"src": src, "dst": dst})
+    with _TERMS_LOCK:
+        os.makedirs(_TERMS_DIR, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(saved, f, ensure_ascii=False, indent=4)
+            f.write("\n")
+        os.replace(tmp, path)
+    logger.info(f"[Terms] series={key}: saved {len(saved)} terms from the web page ({len(rejected)} rejected)")
+    return {"series": key, "saved": len(saved), "rejected": rejected}
+
+
 # ── Dialogue context carried from one LLM batch to the next ──────────────────
 # stream mode sends ~12 lines per call. Without the lines before them the model does not know
 # who is talking to whom at the start of a batch. The last TRANSLATE_CONTEXT_LINES
