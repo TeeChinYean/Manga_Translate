@@ -10,7 +10,7 @@
 | core/auth.py | 區網登入 (HTTP Basic，APP_PASSWORD) | 被 main.py 使用 |
 | core/pipeline.py / async_stages.py | 擷取 → 翻譯 → 重繪 的流水線 | engine, extractor, renderer, gpu_budget |
 | core/extractor.py | 偵測氣泡 + OCR；優先 ONNX MangaOCR，沒偵測模型時用 EasyOCR 或 RapidOCR；有加速版偵測模型時依頁面長寬選輸入大小 (`_detector_input_size`、`_rect_detector`) | manga_ocr_onnx, manga_worker, hardware |
-| core/renderer.py | LaMa 消字 + 中文排版；有 lama_dyn.onnx 時小區域用小視窗 (`_lama_plan`、`_lama_inpaint_window`，最小 256)，否則固定 512 | fonts, lama_worker, hardware |
+| core/renderer.py | LaMa 消字 + 中文排版；有 lama_dyn.onnx 時小區域用小視窗 (`_lama_plan`、`_lama_inpaint_window`，最小 256)，否則固定 512；`_closed_bubble` 判斷文字是否在封閉氣泡內 (是：只擦字、保留氣泡，不走描邊字 / LaMa) | fonts, lama_worker, hardware |
 | core/local_translator.py | 本地翻譯備援 | — |
 | core/text_check.py | 譯文檢查與重譯提示 | — |
 | core/document_skill.py | Excel 台本匯出 / 回填 | fonts |

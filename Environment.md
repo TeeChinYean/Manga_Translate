@@ -47,6 +47,7 @@
 | MANGA_OCR_SPLIT | 1 | 0 = 不用拆開的 MangaOCR 解碼器 (decoder_cross / decoder_step) |
 | MANGA_OCR_KV_CACHE | 1 | 0 = 不用帶 self-attention cache 的解碼器 (decoder_cached)，改用 decoder_step。只在 CPU 使用 |
 | MANGA_OCR_ENC_BATCH | CPU 1 / GPU 64 | MangaOCR 編碼器每次處理幾張小圖。2026-12-11 實測 4 核 16 張 int8：16→1.69s、8→1.71s、4→1.61s、2→1.51s、**1→1.36s** |
+| BUBBLE_GUARD | 1 | 0 = 關閉「文字在封閉氣泡內就保留氣泡」的判斷 (回到舊行為) |
 | LAMA_DYNAMIC | 1 | 0 = 不用 lama_dyn.onnx (任意輸入大小)，回到固定 512x512 的 lama_fp32.onnx |
 | LAMA_MIN_SIDE | 256 | lama_dyn.onnx 的最小視窗邊長 (128-512)。越小越快；512 = 和以前一樣大的視窗 |
 | ORT_SPIN | 0 | 1 = ONNX Runtime 執行緒等待時空轉 (ORT 原本預設)。0 時偵測 / OCR / LaMa 同時跑比較快，見 FEATURES.md |

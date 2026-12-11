@@ -24,7 +24,7 @@
 - pipeline.py — run_pipeline, cancel_task
 - async_stages.py — run_three_stage_pipeline, PipelineCancelled
 - extractor.py — prepare_extract_devices, _detector_input_size, _rect_detector, _run_comic_detector, OCR / 偵測函式
-- renderer.py — preload_lama, LaMa sessions, _lama_regions, _lama_plan, _lama_inpaint_window, _lama_inpaint_crop, _lama_run, _lama_inpaint, 排版
+- renderer.py — preload_lama, LaMa sessions, _lama_regions, _lama_plan, _lama_inpaint_window, _lama_inpaint_crop, _lama_run, _lama_inpaint, _closed_bubble, _outlined_text_mask, 排版
 - local_translator.py — LocalTranslator, get_local_translator
 - text_check.py — check_and_fix, find_issues …
 - document_skill.py — LocalDocumentSkill, read_corrections …
@@ -52,6 +52,7 @@
 - test_manga_gpu_fallback.py — MangaOCR GPU 失敗改 CPU
 - test_gpu_budget.py — 4GB 卡上 LLM 旁邊的 GPU 分配
 - test_pipeline_speed.py — stream 模式選擇、LaMa 讓出 CPU、下載檔刪除重試
+- test_bubble_guard.py — 封閉氣泡判斷 (有框氣泡 / 黑底灰白氣泡 / 描邊字 / 開放白底)、氣泡只擦字不進 LaMa、描邊字仍連白邊一起擦
 - test_lama_window.py — LaMa 視窗大小 (最小 / 長方形 / 縮小 / 不超出頁面)、只改遮罩內像素、固定模型仍用 512、優化器 (需 onnx)
 - test_terms_api.py — 術語檔讀寫、無效詞條、同系列共用、/api/v1/terms
 - test_dialogue_context.py — 下一批翻譯帶上前幾句、關閉 / 換任務 / 重譯時不帶

@@ -1590,6 +1590,68 @@ RIM_EXTRA_STEPS = 8        # extra growth steps used to tell a thin rim from a w
 RIM_STILL_GROWING = 0.5    # >50% more bright pixels in those steps -> not a rim
 
 
+BUBBLE_GUARD = os.getenv("BUBBLE_GUARD", "1") != "0"   # 0 = old behaviour (rim logic may erase a balloon)
+PRE_BUBBLE_WHITE = 200      # balloon interior before inpainting (balloons on black pages are light grey)
+PRE_BUBBLE_BOX_WHITE = 0.6  # >=60% of the non-glyph pixels of the text box are interior
+PRE_BUBBLE_SOLID = 0.85     # interior area / convex hull area: a balloon is a compact shape
+PRE_BUBBLE_LINE = 0.85      # >=85% of the interior's edge has a dark outline within 3 px
+PRE_BUBBLE_DARK = 110       # outline pixels are darker than this (thin grey outlines: a 3x3 mean misses them)
+PRE_BUBBLE_MARGIN = 0.2     # the interior reaches at least 0.2 glyph sizes away from the glyphs (a rim hugs them)
+
+
+def _closed_bubble(gray: np.ndarray, seg: np.ndarray, x0: int, y0: int, x1: int, y1: int, glyph_px: int = 0) -> bool:
+    """True when the text of this box sits in a closed speech balloon: a compact light region
+    with a dark outline all around it. Such a balloon must never be taken for the white rim of
+    outlined lettering: the rim logic then erases the whole balloon and LaMa paints artwork
+    texture where the balloon was (25 pages of vol. 5: 9 of 14 'outlined' boxes were balloons).
+    Measured on those 14 boxes: balloons solidity 0.88-0.98, outline 0.90-1.0, margin 0.26-0.49;
+    outlined lettering was either not closed or had solidity 0.65 and margin 0.09."""
+    if seg is None:
+        return False
+    H, W = gray.shape[:2]
+    bw, bh = x1 - x0, y1 - y0
+    if bw < 4 or bh < 4:
+        return False
+    reach = int(BUBBLE_SEARCH * max(bw, bh))
+    X0, Y0, X1, Y1 = max(0, x0 - reach), max(0, y0 - reach), min(W, x1 + reach), min(H, y1 + reach)
+    g = gray[Y0:Y1, X0:X1]
+    by0, by1, bx0, bx1 = y0 - Y0, y1 - Y0, x0 - X0, x1 - X0
+    glyph = cv2.dilate((seg[Y0:Y1, X0:X1] > 0).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+    near_box = np.zeros(g.shape, dtype=np.uint8)
+    near_box[max(0, by0 - 6):by1 + 6, max(0, bx0 - 6):bx1 + 6] = 1
+    glyph &= near_box
+    light = g >= PRE_BUBBLE_WHITE
+    not_glyph = glyph[by0:by1, bx0:bx1] == 0
+    if not not_glyph.any() or float(light[by0:by1, bx0:bx1][not_glyph].mean()) < PRE_BUBBLE_BOX_WHITE:
+        return False
+    white = (light | (glyph > 0)).astype(np.uint8)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(white, 4)
+    lab = int(np.bincount(labels[by0:by1, bx0:bx1].ravel()).argmax())
+    if lab == 0:
+        return False
+    rx, ry, rw, rh, area = stats[lab]
+    wh, ww = white.shape[:2]
+    touches = (rx == 0 and X0 > 0) or (ry == 0 and Y0 > 0) or (rx + rw == ww and X1 < W) or (ry + rh == wh and Y1 < H)
+    if touches or area > BUBBLE_MAX_AREA * bw * bh:
+        return False                     # open white area, not a balloon
+    cnts, _ = cv2.findContours((labels == lab).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    c = max(cnts, key=cv2.contourArea)
+    if cv2.contourArea(c) < PRE_BUBBLE_SOLID * max(1.0, cv2.contourArea(cv2.convexHull(c))):
+        return False                     # ragged shape: merged letter rims, artwork
+    filled = np.zeros(g.shape, dtype=np.uint8)
+    cv2.drawContours(filled, [c], -1, 1, -1)
+    edge = (cv2.dilate(filled, np.ones((3, 3), np.uint8)) > 0) & (filled == 0)
+    if not edge.any():
+        return False
+    dark_near = cv2.dilate((g < PRE_BUBBLE_DARK).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))) > 0
+    if float(dark_near[edge].mean()) < PRE_BUBBLE_LINE:
+        return False                     # nothing dark around it: white shape on a smooth tone
+    # a rim follows the glyphs closely; a balloon leaves room around the text
+    dist = cv2.distanceTransform((glyph == 0).astype(np.uint8), cv2.DIST_L2, 3)
+    size = glyph_px or max(8, min(bw, bh) // 2)
+    return float(np.percentile(dist[labels == lab], 95)) >= PRE_BUBBLE_MARGIN * size
+
+
 def _outlined_text_mask(gray: np.ndarray, seg: np.ndarray, x0: int, y0: int, x1: int, y1: int,
                         glyph_px: int = 0):
     """(X0, Y0, X1, Y1, uint8 mask) covering glyph + white rim when this box is outlined
@@ -1713,7 +1775,7 @@ def _merge_into(target: np.ndarray, x0: int, y0: int, x1: int, y1: int, mask: np
 
 # ── Main Renderer Class ────────────────────────────────────────────────────────
 # Bump whenever rendering output changes, so page JPEG caches from older logic are not reused.
-RENDER_CACHE_VERSION = "2026-10-03-textink"
+RENDER_CACHE_VERSION = "2026-12-12-bubble-guard"
 
 
 class PDFLayoutRenderer:
@@ -1795,7 +1857,17 @@ class PDFLayoutRenderer:
             # - Clean/white bubble: Telea (<15ms, perfectly sharp, zero downsample blur)
             # - Textured/screentone/dark scene: LaMa neural inpainting
             glyph_px = _estimate_glyph_px(seg_full, px0, py0, px1, py1)
-            outlined = _outlined_text_mask(gray_np, seg_full, px0, py0, px1, py1, glyph_px)
+            in_bubble = BUBBLE_GUARD and _closed_bubble(gray_np, seg_full, px0, py0, px1, py1, glyph_px)
+            if in_bubble:
+                # text in a closed balloon: erase the glyphs only (Telea), keep the balloon
+                outlined = None
+                if is_textured:
+                    is_textured = False
+                    stroke_mask = _create_stroke_mask(crop_rgb, ink_thresh=self.ink_thresh, dilate_iter=self.dilate_iter,
+                                                      max_stroke_ratio=self.max_stroke_ratio, textured=False)[0]
+                _rstat("bubble_kept", 0.0)
+            else:
+                outlined = _outlined_text_mask(gray_np, seg_full, px0, py0, px1, py1, glyph_px)
             if outlined is not None:
                 is_textured = True   # rim-aware ring says artwork -> LaMa, never Telea
             target = lama_mask_np if is_textured else telea_mask_np
