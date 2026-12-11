@@ -451,7 +451,7 @@
   | 重繪 10 頁單獨跑 | 28.5 s | 31.9 s（不空轉的代價） |
 - 結果差異：長方形輸入時，信心度在門檻 (0.35) 邊緣的框偶爾多一個或少一個（62 頁中 3 頁各差 1 框），其餘框位置相差 < 3px。編碼器一次一張後，int8 的量化範圍變成每張圖各自計算，少數難辨識的句子文字會不同；合成測試準確率一樣（94%）。
 - 開關：`DETECTOR_OPT=0`、`DETECTOR_RECT=0`、`MANGA_OCR_SPLIT=0`、`MANGA_OCR_ENC_BATCH=16`、`ORT_SPIN=1` 可各自還原。
-- 還沒做（量過，收益較小）：解碼器 self-attention 的 KV cache（OCR 再省約 20%）。LaMa 佔重繪 88%（Conv 為主，3 s / 次），圖優化等級與執行緒空轉都幫不上。
+- LaMa 佔重繪 88%（Conv 為主，3 s / 次），圖優化等級與執行緒空轉都幫不上。
 - 狀態：Done（尚未在 Windows + GPU 上實跑；Windows 上請重新執行一次 `setup_models.ps1`，檔案已由本次工作產生在 data/models/）
 
 ### [Translate] 跨批次上下文（2026-12-11）
@@ -460,3 +460,15 @@
 - 實作要點：同一次呼叫的多個 chunk 之間也會帶上；語言檢查的重譯不帶也不記錄；`set_active_series`（每個任務開始）時清空；每句最多 60 字。多約 150 個 prompt token（GPU 上約 0.15 秒 / 次）。
 - 實測（Qwen3.5-4B Q4_K_M，llama.cpp b13171，Linux CPU，第5巻 26-27 頁各 8 句）：模型只輸出新 ID；「別に？」有上下文時譯成「没什么？」，沒有時是「没……吗？」。其餘句子差異不大。
 - 狀態：Done（GPU 上的速度影響未實測）
+
+### [Extract] MangaOCR 解碼器 KV cache（2026-12-11）
+- 說明：`decoder_step` 每一步仍要重算整句（self-attention 沒有 cache）。`optimize_models.py` 現在多產生 `decoder_cached[_int8].onnx`：每步只送新的一個字 + 位置，self-attention 的 key / value 由上一步傳回。只在 CPU 使用（GPU 仍用 `decoder_step`）。`MANGA_OCR_KV_CACHE=0` 關閉。
+- 涉及檔案：`pdf_translate/optimize_models.py`（`cache_decoder`、`_check_cached`）、`core/manga_ocr_onnx.py`（`_memory`、`_take`、`_decode_step`、beam search 重排 cache）、`test/test_model_opt.py`
+- 實測（Linux VM 4 核，第5巻 6-30 頁，222 框）：
+  | 項目 | 原本 | 拆開解碼器 | + KV cache |
+  |---|---|---|---|
+  | MangaOCR | 44.0 s | 36.7 s | 26.4 s |
+  | 擷取 25 頁合計 | 81.2 s | 57.9 s | 44.4 s |
+  | 擷取 15 頁 + 重繪 10 頁同時跑 | 94.0 s | 58.9 s | 50.6 s |
+- 結果差異：fp32 的 logits 相同。int8 每次呼叫各自量測數值範圍，logits 相差 < 0.3；224 句中 7 句文字不同（都是原本就難辨識的句子，有好有壞），合成測試 50 句全部相同（準確率 94%）。
+- 狀態：Done（尚未在 Windows 上實跑；檔案已產生在 data/models/manga-ocr-onnx/）

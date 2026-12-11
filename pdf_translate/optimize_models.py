@@ -16,9 +16,11 @@ MangaOCR (data/models/manga-ocr-onnx/):
   decoder_cross[_int8].onnx             cross-attention keys / values of the image, run once
   decoder_step[_int8].onnx              one decoding step that takes them as inputs
                                         (the original decoder recomputed them every token)
+  decoder_cached[_int8].onnx            the same step with a self-attention cache: it reads one
+                                        new token per call, not the whole line again
 
 Measured on 4 CPU cores (2026-12-11): detector 1.14 s -> 0.89 s (pruned) -> ~0.66 s (1024x768);
-MangaOCR decoder ~45% less time per line.
+MangaOCR decoder ~45% less time per line (split), ~3x fewer ms per step with the cache.
 """
 import math
 import os
@@ -231,6 +233,76 @@ def split_decoder(model):
     return cross, step, carried
 
 
+def cache_decoder(step, heads: int, size: int):
+    """Give the step decoder a self-attention cache: it then reads ONE new token per call
+    instead of the whole line.
+        new inputs   position_ids (1, 1) and, per layer, past_k_<n> / past_v_<n>
+        new outputs  present_k_<n> / present_v_<n>  (feed them back as past_* on the next call)
+    heads / size: attention heads and head size (shape of the cached tensors).
+    `step` is modified in place. Returns the number of layers."""
+    import re
+    from onnx import helper, TensorProto
+    g = step.graph
+    layers = {}
+    for n in g.node:
+        m = re.search(r"/layer\.(\d+)/attention/self/(MatMul|MatMul_1)$", n.name)
+        if m and n.op_type == "MatMul":
+            layers.setdefault(int(m.group(1)), {})["k" if m.group(2) == "MatMul" else "v"] = n
+    slices = [n for n in g.node if n.op_type == "Slice" and n.name.endswith("/embeddings/Slice")]
+    if not layers or any(set(v) != {"k", "v"} for v in layers.values()) or len(slices) != 1:
+        raise ValueError("decoder self-attention / position lookup not found")
+    # positions: the graph sliced [0:T] of a constant; the caller now says which position it is
+    pos_out = slices[0].output[0]
+    for n in g.node:
+        for i, name in enumerate(n.input):
+            if name == pos_out:
+                n.input[i] = "position_ids"
+    g.input.append(helper.make_tensor_value_info("position_ids", TensorProto.INT64, [1, 1]))
+    nodes = list(g.node)
+    for idx in sorted(layers):
+        for kind, axis in (("k", 3), ("v", 2)):
+            node = layers[idx][kind]
+            cur, past, present = node.input[1], f"past_{kind}_{idx}", f"present_{kind}_{idx}"
+            shape = ["batch", heads, size, "past"] if kind == "k" else ["batch", heads, "past", size]
+            concat = helper.make_node("Concat", [past, cur], [present], axis=axis, name=f"/cache/{present}")
+            node.input[1] = present
+            nodes.insert(next(i for i, x in enumerate(nodes) if x is node), concat)
+            g.input.append(helper.make_tensor_value_info(past, TensorProto.FLOAT, shape))
+            g.output.append(helper.make_tensor_value_info(present, TensorProto.FLOAT, None))
+    del g.node[:]
+    g.node.extend(nodes)
+    for o in g.output:
+        if o.name == "logits":
+            for d in o.type.tensor_type.shape.dim:
+                d.ClearField("dim_value")
+                d.ClearField("dim_param")
+    prune_outputs(step, [o.name for o in g.output])
+    return len(layers)
+
+
+def _check_cached(src, cross_p, cached_p, carried, exact: bool):
+    """Feed the same tokens to the downloaded decoder and to the cached one, token by token."""
+    rng = np.random.default_rng(1)
+    hid = rng.standard_normal((2, 197, 768)).astype(np.float32)
+    ids = rng.integers(5, 6000, (2, 6)).astype(np.int64)
+    full, cached = _session(src), _session(cached_p)
+    feeds = dict(zip(carried, _session(cross_p).run(carried, {"encoder_hidden_states": hid})))
+    outs = [o.name for o in cached.get_outputs()]
+    for i in cached.get_inputs():
+        if i.name.startswith("past_"):
+            feeds[i.name] = np.zeros([2 if isinstance(d, str) and d == "batch" else 0 if isinstance(d, str) else d
+                                      for d in i.shape], dtype=np.float32)
+    for t in range(ids.shape[1]):
+        ref = full.run(None, {"input_ids": ids[:, :t + 1], "encoder_hidden_states": hid})[0][:, -1]
+        res = cached.run(outs, dict(feeds, input_ids=ids[:, t:t + 1], position_ids=np.array([[t]], dtype=np.int64)))
+        for name, value in zip(outs[1:], res[1:]):
+            feeds[name.replace("present_", "past_")] = value
+        diff = np.abs(ref - res[0][:, -1])
+        # int8: value ranges are measured per call, so the cached steps differ a little
+        if diff.max() > (1e-3 if exact else 2.0) or diff.mean() > (1e-3 if exact else 0.25):
+            raise RuntimeError(f"cached decoder differs from the original (step {t}: max {diff.max():.3f})")
+
+
 def optimize_manga_decoder(model_dir: str = MOCR_DIR, force: bool = False, log=print) -> bool:
     import onnx
     ok = False
@@ -238,10 +310,11 @@ def optimize_manga_decoder(model_dir: str = MOCR_DIR, force: bool = False, log=p
         src = os.path.join(model_dir, f"decoder_model{suffix}.onnx")
         cross_p = os.path.join(model_dir, f"decoder_cross{suffix}.onnx")
         step_p = os.path.join(model_dir, f"decoder_step{suffix}.onnx")
+        cached_p = os.path.join(model_dir, f"decoder_cached{suffix}.onnx")
         if not os.path.isfile(src):
             continue
-        if _fresh(cross_p, src) and _fresh(step_p, src) and not force:
-            log(f"  ok    decoder_cross{suffix}.onnx + decoder_step{suffix}.onnx")
+        if _fresh(cross_p, src) and _fresh(step_p, src) and _fresh(cached_p, src) and not force:
+            log(f"  ok    decoder_cross{suffix}.onnx + decoder_step{suffix}.onnx + decoder_cached{suffix}.onnx")
             ok = True
             continue
         try:
@@ -253,6 +326,9 @@ def optimize_manga_decoder(model_dir: str = MOCR_DIR, force: bool = False, log=p
             ids = rng.integers(5, 6000, (3, 6)).astype(np.int64)
             ref = _session(src).run(None, {"input_ids": ids, "encoder_hidden_states": hid})[0]
             feeds = dict(zip(carried, _session(cross_p + ".part").run(carried, {"encoder_hidden_states": hid})))
+            # cross-attention keys are (batch, heads, head size, image tokens): same heads / size as self-attention
+            heads, size = next((v.shape[1], next(d for d in v.shape[2:] if d != hid.shape[1]))
+                               for v in feeds.values() if v.ndim == 4 and v.shape[1] > 1)
             feeds["input_ids"] = ids
             got = _session(step_p + ".part").run(None, feeds)[0]
             if not np.allclose(ref, got, atol=1e-3) or not np.array_equal(ref.argmax(-1), got.argmax(-1)):
@@ -261,6 +337,16 @@ def optimize_manga_decoder(model_dir: str = MOCR_DIR, force: bool = False, log=p
             _replace(step_p + ".part", step_p)
             log(f"  made  decoder_cross{suffix}.onnx + decoder_step{suffix}.onnx (same logits)")
             ok = True
+            try:
+                cache_decoder(step, int(heads), int(size))
+                onnx.save_model(step, cached_p + ".part")
+                _check_cached(src, cross_p, cached_p + ".part", carried, exact=not suffix)
+                _replace(cached_p + ".part", cached_p)
+                log(f"  made  decoder_cached{suffix}.onnx (one new token per step)")
+            except Exception as e:
+                if os.path.exists(cached_p + ".part"):
+                    os.remove(cached_p + ".part")
+                log(f"  skip  decoder_cached{suffix}.onnx: {e}")
         except Exception as e:
             for p in (cross_p + ".part", step_p + ".part"):
                 if os.path.exists(p):

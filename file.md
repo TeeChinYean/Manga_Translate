@@ -13,13 +13,13 @@
 **pdf_translate/**
 - main.py — FastAPI `app`；路由 `/`, `/api/v1/translate/*`, `/api/v1/edit/*`, `/api/v1/preview/render`, `/api/v1/fonts`, `/api/v1/download/{filename}`
 - download_model.py, export_onnx.py — 模型下載 / ONNX 匯出
-- optimize_models.py — prune_outputs, rect_variant, optimize_detector, split_decoder, optimize_manga_decoder, main (產生加速版模型)
+- optimize_models.py — prune_outputs, rect_variant, optimize_detector, split_decoder, cache_decoder, optimize_manga_decoder, main (產生加速版模型)
 - templates/index.html — 網頁介面
 
 **pdf_translate/core/**
 - llama_local.py — find_llama_server, find_model, gguf_nextn_layers, mtp_wanted, kv_args, build_cmd, config_key, launch, note_stop
 - auth.py — password, check_header, install
-- manga_ocr_onnx.py — MangaOcrOnnx (batch, __call__, _memory, _take), _carried_kind, post_process, available
+- manga_ocr_onnx.py — MangaOcrOnnx (batch, __call__, _memory, _take, _take_carried), _carried_kind, post_process, available
 - engine.py — reset_dialogue_context, _remember_lines, _context_prompt, ensure_turbovec_llm_ready, llm_available, restart_llm_if_evicted, record_llm_vram, _call_turbovec_llm_raw …
 - pipeline.py — run_pipeline, cancel_task
 - async_stages.py — run_three_stage_pipeline, PipelineCancelled
@@ -53,5 +53,5 @@
 - test_gpu_budget.py — 4GB 卡上 LLM 旁邊的 GPU 分配
 - test_pipeline_speed.py — stream 模式選擇、LaMa 讓出 CPU、下載檔刪除重試
 - test_dialogue_context.py — 下一批翻譯帶上前幾句、關閉 / 換任務 / 重譯時不帶
-- test_model_opt.py — 加速版模型：偵測輸入大小 / 座標換算 / 失敗退回、MangaOCR 拆開解碼器結果相同、ORT 不空轉、優化器 (需 onnx)
+- test_model_opt.py — 加速版模型：偵測輸入大小 / 座標換算 / 失敗退回、MangaOCR 拆開 / 帶 cache 的解碼器結果相同、ORT 不空轉、優化器 (需 onnx)
 - bench_manga_ocr.py — MangaOCR fp32/int8 × beam/greedy 速度與準確度 (非 unittest)

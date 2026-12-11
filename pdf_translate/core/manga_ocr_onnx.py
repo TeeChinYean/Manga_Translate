@@ -16,6 +16,9 @@ Optional split decoder (optimize_models.py writes decoder_cross*.onnx + decoder_
   the downloaded decoder has no cache and recomputes the cross-attention keys / values of the
   image for every token. Split: they are computed once per crop, each step only reads them.
   Same logits (int8: bit-identical). MANGA_OCR_SPLIT=0 uses the downloaded decoder.
+  decoder_cached*.onnx (CPU only) also caches self-attention: each step reads one new token
+  instead of the whole line. fp32: same logits; int8: logits differ by < 0.3 (value ranges are
+  measured per call), same text on the test crops. MANGA_OCR_KV_CACHE=0 uses decoder_step.
 Encoder: one crop per run on the CPU (MANGA_OCR_ENC_BATCH, default 1). Measured 2026-12-11 on
   4 cores, 16 crops, int8: batch 16 1.69 s | 8 1.71 s | 4 1.61 s | 2 1.51 s | 1 1.36 s.
 """
@@ -76,6 +79,7 @@ class MangaOcrOnnx:
     is_onnx = True
     cross = step = None          # split decoder sessions (None: downloaded decoder)
     carried, kinds = (), ()      # tensors handed from cross to step, and how each follows the batch
+    past_names, past_shapes, step_outputs = (), (), None   # self-attention cache (decoder_cached)
     enc_batch = 1                # crops per encoder run
 
     def __init__(self, model_dir: str = MODEL_DIR, providers=None):
@@ -151,10 +155,30 @@ class MangaOcrOnnx:
         if not (os.path.isfile(cross_p) and os.path.isfile(step_p)):
             return
         cross = ort.InferenceSession(cross_p, opts, providers=providers)
-        step = ort.InferenceSession(step_p, opts, providers=providers)
         carried = [o.name for o in cross.get_outputs()]
-        if {i.name for i in step.get_inputs()} != set(carried) | {"input_ids"}:
-            raise ValueError("decoder_cross / decoder_step do not belong together")
+        step, past = None, []
+        cached_p = os.path.join(self.model_dir, "decoder_cached" + suffix)
+        # zero-length cache tensors at step 0: kept off GPU providers
+        if os.getenv("MANGA_OCR_KV_CACHE", "1") != "0" and os.path.isfile(cached_p) \
+                and list(providers)[:1] == ["CPUExecutionProvider"]:
+            try:
+                step = ort.InferenceSession(cached_p, opts, providers=providers)
+                past = [i for i in step.get_inputs() if i.name.startswith("past_")]
+                outs = [o.name for o in step.get_outputs()]
+                if not past or {i.name for i in step.get_inputs()} != set(carried) | {"input_ids", "position_ids"} | {i.name for i in past} \
+                        or set(outs) != {"logits"} | {i.name.replace("past_", "present_") for i in past}:
+                    raise ValueError("unexpected inputs / outputs")
+            except Exception as e:
+                logger.warning(f"[MangaOCR] decoder_cached not used ({e})")
+                step, past = None, []
+        if step is None:
+            step = ort.InferenceSession(step_p, opts, providers=providers)
+            if {i.name for i in step.get_inputs()} != set(carried) | {"input_ids"}:
+                raise ValueError("decoder_cross / decoder_step do not belong together")
+        self.past_names = tuple(i.name for i in past)
+        # shape of an empty cache: (batch, heads, size, 0 tokens) / (batch, heads, 0 tokens, size)
+        self.past_shapes = tuple(tuple(None if d == "batch" else 0 if isinstance(d, str) else d for d in i.shape) for i in past)
+        self.step_outputs = ["logits"] + [n.replace("past_", "present_") for n in self.past_names] if past else None
         shape = self.encoder.get_outputs()[0].shape
         seq, dim = (shape[1], shape[2]) if len(shape) == 3 and all(isinstance(d, int) for d in shape[1:]) else (197, 768)
         probe = [cross.run(None, {"encoder_hidden_states": np.zeros((b, seq, dim), dtype=np.float32)}) for b in (2, 3)]
@@ -189,12 +213,22 @@ class MangaOcrOnnx:
         cross-attention tensors computed from it once."""
         if self.step is None:
             return hidden
-        return self.cross.run(None, {"encoder_hidden_states": hidden})
+        carried = self.cross.run(None, {"encoder_hidden_states": hidden})
+        if not self.past_names:
+            return carried
+        n = hidden.shape[0]
+        return [carried, [np.zeros([n if d is None else d for d in shape], dtype=np.float32) for shape in self.past_shapes]]
 
     def _take(self, mem, rows):
         """The given batch rows of `mem` (finished lines leave the batch; beams repeat a row)."""
         if self.step is None:
             return mem[rows]
+        if self.past_names:
+            carried, past = mem
+            return [self._take_carried(carried, rows), [p[rows] for p in past]]
+        return self._take_carried(mem, rows)
+
+    def _take_carried(self, mem, rows):
         out = []
         for t, kind in zip(mem, self.kinds):
             if kind == "rows":
@@ -208,6 +242,15 @@ class MangaOcrOnnx:
     def _decode_step(self, ids, mem):
         if self.step is None:
             logits = self.decoder.run(None, {"input_ids": ids, "encoder_hidden_states": mem})[0][:, -1, :]
+        elif self.past_names:
+            carried, past = mem
+            feeds = dict(zip(self.carried, carried))
+            feeds.update(zip(self.past_names, past))
+            feeds["input_ids"] = ids[:, -1:]                                   # only the new token
+            feeds["position_ids"] = np.array([[ids.shape[1] - 1]], dtype=np.int64)
+            out = self.step.run(self.step_outputs, feeds)
+            mem[1] = out[1:]                                                   # cache grows by one token
+            logits = out[0][:, -1, :]
         else:
             feeds = dict(zip(self.carried, mem))
             feeds["input_ids"] = ids
@@ -266,6 +309,8 @@ class MangaOcrOnnx:
                     done[b] = True
             rows = (np.arange(B)[:, None] * K + parents).reshape(-1)
             ids = np.concatenate([ids[rows], tokens.reshape(-1, 1)], axis=1)
+            if self.past_names:
+                hid = self._take(hid, rows)        # the cache follows the beams
             scores = new_scores
             if done.all():
                 break

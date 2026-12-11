@@ -198,13 +198,35 @@ class FakeStep:
         return [_logits(feeds["kv"][:, 0, 0], ids)]
 
 
-def fake_ocr(split: bool, beams: int = 1, enc_batch: int = 1):
+class FakeCachedStep:
+    """Step with a cache: gets one token + the position, the cache remembers every earlier token."""
+    def run(self, outs, feeds):
+        ids, past = feeds["input_ids"], feeds["past_k_0"]
+        t = int(feeds["position_ids"][0, 0])
+        if ids.shape[1] != 1 or past.shape != (ids.shape[0], 1, 1, t) or int(feeds["count"][0]) != ids.shape[0]:
+            raise AssertionError(f"cache does not match the step (ids {ids.shape}, past {past.shape}, position {t})")
+        if t and not np.array_equal(past[:, 0, 0, -1], feeds["kv"][:, 0, 0] * 100 + (t - 1)):
+            raise AssertionError("cache rows were mixed up")
+        logits = np.zeros((ids.shape[0], 1, len(VOCAB)), dtype=np.float32)
+        for r, img in enumerate(feeds["kv"][:, 0, 0]):
+            plan = PLANS[int(img)]
+            # the plan repeats tokens, so beams of one image differ only by score: fine for the check above
+            logits[r, 0, plan[t] if t < len(plan) else 3] = 10.0
+        mark = (feeds["kv"][:, 0, 0] * 100 + t).reshape(-1, 1, 1, 1).astype(np.float32)
+        assert outs == ["logits", "present_k_0"]
+        return [logits, np.concatenate([past, mark], axis=3)]
+
+
+def fake_ocr(split: bool, beams: int = 1, enc_batch: int = 1, cached: bool = False):
     m = mo.MangaOcrOnnx.__new__(mo.MangaOcrOnnx)
     m.vocab = VOCAB
     m.encoder, m.decoder = FakeEncoder(), FakeDecoder()
-    if split:
+    if split or cached:
         m.cross, m.step, m.decoder = FakeCross(), FakeStep(), None
         m.carried, m.kinds = ("count", "seq", "kv"), ("count", "const", "rows")
+    if cached:
+        m.step = FakeCachedStep()
+        m.past_names, m.past_shapes, m.step_outputs = ("past_k_0",), ((None, 1, 1, 0),), ["logits", "present_k_0"]
     m.enc_batch = enc_batch
     m.start_id, m.eos_id, m.pad_id, m.special_max = 2, 3, 0, 5
     m.num_beams, m.no_repeat, m.length_penalty = beams, 0, 2.0
@@ -238,6 +260,34 @@ class SplitDecoderTests(unittest.TestCase):
             self.assertEqual(m.batch(images([0, 1, 2, 1])), plain, beams)
             self.assertEqual(plain, self.WANT, beams)
             self.assertEqual(m.cross.calls, 1, "cross-attention tensors are computed once per batch")
+
+    def test_cached_decoder_reads_the_same_text(self):
+        for beams in (1, 3):
+            m = fake_ocr(False, beams, cached=True)
+            self.assertEqual(m.batch(images([0, 1, 2, 1])), self.WANT, beams)
+            self.assertEqual(m.cross.calls, 1)
+
+    @unittest.skipUnless(mo.available() and os.path.isfile(os.path.join(mo.MODEL_DIR, "decoder_cached.onnx")),
+                         "cached MangaOCR decoder not built (optimize_models.py)")
+    def test_real_cached_model_reads_the_same(self):
+        from PIL import Image
+        rng = np.random.default_rng(5)
+        crops = [Image.fromarray(rng.integers(0, 255, (60 + 20 * i, 40 + 10 * i, 3), dtype=np.uint8)) for i in range(4)]
+        env = {k: os.environ.get(k) for k in ("MANGA_OCR_KV_CACHE", "MANGA_OCR_INT8")}
+        try:
+            os.environ["MANGA_OCR_INT8"] = "0"                 # fp32: the cache gives the same logits
+            os.environ["MANGA_OCR_KV_CACHE"] = "0"
+            plain = mo.MangaOcrOnnx()
+            os.environ["MANGA_OCR_KV_CACHE"] = "1"
+            cached = mo.MangaOcrOnnx()
+        finally:
+            for k, v in env.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        self.assertFalse(plain.past_names)
+        self.assertEqual(len(cached.past_names), 4)
+        self.assertEqual(cached.batch(crops), plain.batch(crops))
+        cached.num_beams = plain.num_beams = 3
+        self.assertEqual(cached.batch(crops[:2]), plain.batch(crops[:2]))
 
     def test_encoder_runs_one_crop_at_a_time_by_default(self):
         m = fake_ocr(False)
@@ -320,6 +370,7 @@ class OptimizerTests(unittest.TestCase):
             self.assertTrue(om.optimize_manga_decoder(tmp, log=logs.append))   # compares logits itself
             self.assertTrue(os.path.isfile(os.path.join(tmp, "decoder_step_int8.onnx")))
             self.assertTrue(os.path.isfile(os.path.join(tmp, "decoder_cross_int8.onnx")))
+            self.assertTrue(os.path.isfile(os.path.join(tmp, "decoder_cached_int8.onnx")), logs)
             self.assertFalse([f for f in os.listdir(tmp) if f.endswith(".part")])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)

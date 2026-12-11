@@ -17,7 +17,7 @@
 | lama_fp32.onnx | Carve/LaMa-ONNX | pdf_translate/data/models/onnx/ |
 | MangaOCR ONNX | mayocream/manga-ocr-onnx | pdf_translate/data/models/manga-ocr-onnx/ |
 | onnx | 最新 (只在 `uv run --with onnx` 時暫時安裝) | 只給 pdf_translate/optimize_models.py 用；執行網頁不需要 |
-| 加速版模型 | optimize_models.py 產生 (~230 MB) | comic-text-detector.opt*.onnx / .opt.data、decoder_cross*.onnx、decoder_step*.onnx |
+| 加速版模型 | optimize_models.py 產生 (~370 MB) | comic-text-detector.opt*.onnx / .opt.data、decoder_cross*.onnx、decoder_step*.onnx、decoder_cached*.onnx |
 | MTP 模型 (可選) | prithivMLmods/Qwen3.5-4B-MTP-GGUF Q4_K_M | setup_llama.ps1 -Mtp |
 
 ## 環境變數
@@ -45,6 +45,7 @@
 | DETECTOR_OPT | 1 | 0 = 不用加速版偵測模型 (comic-text-detector.opt.onnx) |
 | DETECTOR_RECT | 1 | 0 = 偵測一律用 1024x1024；1 = 直式頁用 1024x768 等長方形輸入 (只在 CPU) |
 | MANGA_OCR_SPLIT | 1 | 0 = 不用拆開的 MangaOCR 解碼器 (decoder_cross / decoder_step) |
+| MANGA_OCR_KV_CACHE | 1 | 0 = 不用帶 self-attention cache 的解碼器 (decoder_cached)，改用 decoder_step。只在 CPU 使用 |
 | MANGA_OCR_ENC_BATCH | CPU 1 / GPU 64 | MangaOCR 編碼器每次處理幾張小圖。2026-12-11 實測 4 核 16 張 int8：16→1.69s、8→1.71s、4→1.61s、2→1.51s、**1→1.36s** |
 | ORT_SPIN | 0 | 1 = ONNX Runtime 執行緒等待時空轉 (ORT 原本預設)。0 時偵測 / OCR / LaMa 同時跑比較快，見 FEATURES.md |
 | APP_LOG | data/app.log | 日誌檔位置 (測試用暫存檔) |
