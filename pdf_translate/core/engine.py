@@ -160,10 +160,15 @@ def restart_llm_if_evicted() -> bool:
     """Restart llama-server when its VRAM was evicted. Returns True if it restarted."""
     if not llm_vram_evicted():
         return False
-    import subprocess
     used, exp = _gpu_used_mb(), _llm_expected_mb()
     logger.warning(f"[Turbovec LLM] VRAM in use {used} MB < LLM needs {exp} MB: model memory was evicted "
                    f"to system RAM (slow). Restarting llama-server to bring it back into VRAM (B29).")
+    return restart_llm()
+
+
+def restart_llm() -> bool:
+    """Stop llama-server and start it again with the current settings. True when it is ready."""
+    import subprocess
     from core import llama_local
     llama_local.note_stop()
     try:

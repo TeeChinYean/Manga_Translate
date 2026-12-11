@@ -1597,6 +1597,7 @@ class TuneRequest(BaseModel):
     extract_workers_serial: Optional[int] = None
     render_concurrency: Optional[int] = None
     ocr_crop_scale: Optional[float] = None
+    llm_slots: Optional[int] = None   # llama-server --parallel; restarts llama-server
 
 
 def tuning_state() -> dict:
@@ -1605,7 +1606,7 @@ def tuning_state() -> dict:
             **_r.set_lama_layout(), "lama_min_side": _r.LAMA_MIN_SIDE,
             "extract_workers": _e.EXTRACT_WORKERS, "extract_workers_serial": _e.EXTRACT_WORKERS_SERIAL,
             "render_concurrency": RENDER_CONCURRENCY, "ocr_crop_scale": _e.OCR_CROP_SCALE,
-            "cpu": os.cpu_count()}
+            "llm_slots": int(os.environ.get("LLAMA_SLOTS", "1") or 1), "cpu": os.cpu_count()}
 
 
 @app.get("/api/v1/debug/tune")
@@ -1646,9 +1647,58 @@ async def set_tuning(req: TuneRequest, request: Request):
     # models are created again, with the new settings, by the next task
     await asyncio.to_thread(_e.unload_models, True)
     await asyncio.to_thread(_r.unload_models)
+    llm_ok = None
+    if req.llm_slots is not None and int(req.llm_slots) != int(os.environ.get("LLAMA_SLOTS", "1") or 1):
+        os.environ["LLAMA_SLOTS"] = str(max(1, min(4, int(req.llm_slots))))
+        from core.engine import restart_llm
+        llm_ok = await asyncio.to_thread(restart_llm)
     state = tuning_state()
+    if llm_ok is not None:
+        state["llm_restarted"] = llm_ok
     logger.info(f"[Tune] {state}")
     return state
+
+
+BENCH_LINES = ["今日はいい天気ですね", "そんなことより早く行こうよ", "え…嘘でしょ!?", "司書になりたいんです",
+               "この街には古い言い伝えがある", "おれは絶対にあきらめない", "それで、どうするつもりだ", "ありがとう！",
+               "ちょっと待ってください", "本当に大丈夫なの？", "今日から君は見習いだ", "何をしているんですか"]
+
+
+class LlmBenchRequest(BaseModel):
+    concurrency: int = 1
+    requests: int = 4
+
+
+@app.post("/api/v1/debug/llm_bench")
+async def llm_bench(req: LlmBenchRequest, request: Request):
+    """Send `requests` translation batches (12 lines each), `concurrency` at a time, to the local
+    LLM and report tokens per second. For choosing LLAMA_SLOTS on this machine."""
+    if (request.client.host if request.client else "") not in TUNE_LOCAL_HOSTS:
+        raise HTTPException(status_code=403, detail="Only allowed from this computer.")
+    from core import engine as _eng
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(k: int):
+        lines = BENCH_LINES[k % len(BENCH_LINES):] + BENCH_LINES[:k % len(BENCH_LINES)]
+        user = "\n".join(["以下是同一场景下的连续日语漫画台词，请翻译成中文台词："]
+                         + [f"ID: {i} | 原文: {t}" for i, t in enumerate(lines)]
+                         + ['请严格返回一个合法的 JSON 对象，键为传入的 ID，值为对应的纯中文翻译文本。'])
+        payload = {"model": _eng.TURBOVEC_MODEL, "temperature": 0.2, "max_tokens": 600,
+                   "messages": [{"role": "system", "content": _eng.MANGA_SYSTEM_PROMPT}, {"role": "user", "content": user}],
+                   "response_format": {"type": "json_object"}}
+        t0 = time.time()
+        data = _eng._call_turbovec_llm(payload, timeout=120, tag="bench")
+        return ((data or {}).get("usage") or {}).get("completion_tokens", 0), time.time() - t0, bool(data)
+
+    n, c = max(1, min(16, req.requests)), max(1, min(4, req.concurrency))
+    t0 = time.time()
+    with ThreadPoolExecutor(max_workers=c) as pool:
+        results = await asyncio.to_thread(lambda: list(pool.map(one, range(n))))
+    wall = time.time() - t0
+    tokens = sum(r[0] for r in results)
+    return {"concurrency": c, "requests": n, "failed": sum(not r[2] for r in results), "completion_tokens": tokens,
+            "wall_seconds": round(wall, 2), "tokens_per_second": round(tokens / wall, 1) if wall else 0,
+            "mean_request_seconds": round(sum(r[1] for r in results) / n, 2)}
 
 
 class TermItem(BaseModel):

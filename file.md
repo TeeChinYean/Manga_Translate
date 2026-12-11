@@ -11,16 +11,16 @@
 - project-map.md, Function.md, file.md, Environment.md, Bug.md, README.md, FEATURES.md, ROADMAP.md
 
 **pdf_translate/**
-- main.py — FastAPI `app`；路由 `/`, `/api/v1/translate/*`, `/api/v1/edit/*`, `/api/v1/preview/render`, `/api/v1/fonts`, `/api/v1/terms` (GET / PUT), `/api/v1/debug/tune` (GET / POST), `/api/v1/download/{filename}`
+- main.py — FastAPI `app`；路由 `/`, `/api/v1/translate/*`, `/api/v1/edit/*`, `/api/v1/preview/render`, `/api/v1/fonts`, `/api/v1/terms` (GET / PUT), `/api/v1/debug/tune` (GET / POST), `/api/v1/debug/llm_bench` (POST), `/api/v1/download/{filename}`
 - download_model.py, export_onnx.py — 模型下載 / ONNX 匯出
 - optimize_models.py — prune_outputs, rect_variant, optimize_detector, free_input_size, optimize_lama, split_decoder, cache_decoder, optimize_manga_decoder, main (產生加速版模型)
 - templates/index.html — 網頁介面 (含術語表編輯視窗：termsOpen, termsSave, termsAddRow, termsCollect)
 
 **pdf_translate/core/**
-- llama_local.py — find_llama_server, find_model, gguf_nextn_layers, mtp_wanted, kv_args, build_cmd, config_key, launch, note_stop
+- llama_local.py — find_llama_server, find_model, gguf_nextn_layers, mtp_wanted, kv_args, llm_slots, build_cmd, config_key, launch, note_stop
 - auth.py — password, check_header, install
 - manga_ocr_onnx.py — MangaOcrOnnx (batch, __call__, _memory, _take, _take_carried), _carried_kind, post_process, available
-- engine.py — series_terms_path, read_series_terms, write_series_terms, reset_dialogue_context, _remember_lines, _context_prompt, ensure_turbovec_llm_ready, llm_available, restart_llm_if_evicted, record_llm_vram, _call_turbovec_llm_raw …
+- engine.py — restart_llm, series_terms_path, read_series_terms, write_series_terms, reset_dialogue_context, _remember_lines, _context_prompt, ensure_turbovec_llm_ready, llm_available, restart_llm_if_evicted, record_llm_vram, _call_turbovec_llm_raw …
 - pipeline.py — run_pipeline, cancel_task
 - async_stages.py — run_three_stage_pipeline, PipelineCancelled
 - extractor.py — prepare_extract_devices, _detector_input_size, _rect_detector, _run_comic_detector, OCR / 偵測函式

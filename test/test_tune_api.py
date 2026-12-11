@@ -66,6 +66,37 @@ class TuneApiTests(unittest.TestCase):
             self.assertEqual(self.client.post("/api/v1/debug/tune", json={"lama_parallel": 1}).status_code, 409)
         self.unload_ex.assert_not_called()
 
+    def test_llm_slots_restart_llama_server(self):
+        from core import engine, llama_local
+        old = os.environ.get("LLAMA_SLOTS")
+        try:
+            os.environ.pop("LLAMA_SLOTS", None)
+            self.assertEqual(llama_local.llm_slots(), 1)
+            self.assertIn("1", llama_local.build_cmd("srv", "m.gguf", 8192)[llama_local.build_cmd("srv", "m.gguf", 8192).index("--parallel") + 1])
+            with mock.patch.object(main, "TUNE_LOCAL_HOSTS", {"testclient"}), \
+                    mock.patch.object(engine, "restart_llm", return_value=True) as restart:
+                r = self.client.post("/api/v1/debug/tune", json={"llm_slots": 2})
+                self.assertEqual((r.status_code, r.json()["llm_slots"], r.json()["llm_restarted"]), (200, 2, True))
+                restart.assert_called_once()
+                self.client.post("/api/v1/debug/tune", json={"llm_slots": 2})          # unchanged: no second restart
+                restart.assert_called_once()
+            cmd = llama_local.build_cmd("srv", "m.gguf", 8192)
+            self.assertEqual(cmd[cmd.index("--parallel") + 1], "2")
+            self.assertTrue(llama_local.config_key(8192).endswith("slots2"))
+        finally:
+            os.environ.pop("LLAMA_SLOTS", None) if old is None else os.environ.__setitem__("LLAMA_SLOTS", old)
+
+    def test_llm_bench_counts_tokens(self):
+        from core import engine
+        fake = {"usage": {"completion_tokens": 50}, "choices": [{"message": {"content": "{}"}}]}
+        with mock.patch.object(engine, "_call_turbovec_llm", return_value=fake) as call:
+            self.assertEqual(self.client.post("/api/v1/debug/llm_bench", json={"concurrency": 2, "requests": 4}).status_code, 403)
+            with mock.patch.object(main, "TUNE_LOCAL_HOSTS", {"testclient"}):
+                out = self.client.post("/api/v1/debug/llm_bench", json={"concurrency": 2, "requests": 4}).json()
+        self.assertEqual((out["requests"], out["concurrency"], out["completion_tokens"], out["failed"]), (4, 2, 200, 0))
+        self.assertEqual(call.call_count, 4)
+        self.assertIn("ID: 0 | 原文:", call.call_args[0][0]["messages"][1]["content"])
+
     def test_thread_count_from_the_environment(self):
         class Opts:
             intra_op_num_threads = 0

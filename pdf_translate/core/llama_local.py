@@ -117,7 +117,7 @@ def build_cmd(binary: str, model: str, ctx: int, cpu_only: bool = False, extra: 
     cmd = [binary, "--model", model,
            "--host", "127.0.0.1", "--port", str(LLAMA_PORT),
            "--ctx-size", str(ctx),
-           "--parallel", "1",                # one slot: the app sends one request at a time
+           "--parallel", str(llm_slots()),   # one slot by default: the app sends one request at a time
            "--n-gpu-layers", "0" if cpu_only else "99",
            "--load-mode", "none"]            # no mmap: weights go to VRAM without a mapped RAM copy
                                              # (llama.cpp b13xxx removed --no-mmap)
@@ -129,6 +129,14 @@ def build_cmd(binary: str, model: str, ctx: int, cpu_only: bool = False, extra: 
     return cmd
 
 
+def llm_slots() -> int:
+    """llama-server request slots (LLAMA_SLOTS, default 1). The context is shared between them."""
+    try:
+        return max(1, min(4, int(os.getenv("LLAMA_SLOTS", "1") or 1)))
+    except ValueError:
+        return 1
+
+
 def _cpu_only() -> bool:
     return os.getenv("CPU_ONLY", "").strip().lower() in ("1", "true", "yes", "on")
 
@@ -137,7 +145,8 @@ def config_key(ctx: int) -> str:
     """Identifies the server setup; a VRAM measurement is only valid for the same key."""
     model = find_model() or ""
     return "|".join([os.path.basename(model), str(ctx), os.getenv("LLAMA_KV_TYPE", "q8_0"),
-                     "mtp" if model and mtp_wanted(model) else "nomtp", "cpu" if _cpu_only() else "gpu"])
+                     "mtp" if model and mtp_wanted(model) else "nomtp", "cpu" if _cpu_only() else "gpu"]
+                    + ([f"slots{llm_slots()}"] if llm_slots() != 1 else []))
 
 
 def _spawn(cmd, log_path):
