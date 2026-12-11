@@ -11,7 +11,7 @@
 - project-map.md, Function.md, file.md, Environment.md, Bug.md, README.md, FEATURES.md, ROADMAP.md
 
 **pdf_translate/**
-- main.py — FastAPI `app`；路由 `/`, `/api/v1/translate/*`, `/api/v1/edit/*`, `/api/v1/preview/render`, `/api/v1/fonts`, `/api/v1/terms` (GET / PUT), `/api/v1/download/{filename}`
+- main.py — FastAPI `app`；路由 `/`, `/api/v1/translate/*`, `/api/v1/edit/*`, `/api/v1/preview/render`, `/api/v1/fonts`, `/api/v1/terms` (GET / PUT), `/api/v1/debug/tune` (GET / POST), `/api/v1/download/{filename}`
 - download_model.py, export_onnx.py — 模型下載 / ONNX 匯出
 - optimize_models.py — prune_outputs, rect_variant, optimize_detector, free_input_size, optimize_lama, split_decoder, cache_decoder, optimize_manga_decoder, main (產生加速版模型)
 - templates/index.html — 網頁介面 (含術語表編輯視窗：termsOpen, termsSave, termsAddRow, termsCollect)
@@ -29,7 +29,7 @@
 - text_check.py — check_and_fix, find_issues …
 - document_skill.py — LocalDocumentSkill, read_corrections …
 - fonts.py — list_fonts, resolve_font
-- hardware.py — gpu_info, gpu_available, cpu_only_forced, ort_quiet_threads, torch_cuda_available, torch_empty_cache
+- hardware.py — gpu_info, gpu_available, cpu_only_forced, ort_quiet_threads, ort_threads, torch_cuda_available, torch_empty_cache
 - gpu_budget.py — free_vram_mb, plan_placement
 - manga_worker.py / lama_worker.py — worker_main (子程序)
 - llm_filter.py — LLMTextPreprocessor (未使用)
@@ -52,6 +52,7 @@
 - test_manga_gpu_fallback.py — MangaOCR GPU 失敗改 CPU
 - test_gpu_budget.py — 4GB 卡上 LLM 旁邊的 GPU 分配
 - test_pipeline_speed.py — stream 模式選擇、LaMa 讓出 CPU、下載檔刪除重試
+- test_tune_api.py — 調參介面只限本機、設定生效並重新載入模型、任務進行中拒絕
 - test_ocr_crop_scale.py — OCR 小圖是 2 倍解析度、框座標不變、框編輯器重新辨識也一樣
 - test_bubble_guard.py — 封閉氣泡判斷 (有框氣泡 / 黑底灰白氣泡 / 描邊字 / 開放白底)、氣泡只擦字不進 LaMa、描邊字仍連白邊一起擦
 - test_lama_window.py — LaMa 視窗大小 (最小 / 長方形 / 縮小 / 不超出頁面)、只改遮罩內像素、固定模型仍用 512、優化器 (需 onnx)

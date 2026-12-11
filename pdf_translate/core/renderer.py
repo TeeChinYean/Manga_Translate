@@ -63,6 +63,22 @@ def _lama_slot():
     return stack
 
 
+def set_lama_layout(parallel=None, threads=None, while_extracting=None) -> dict:
+    """Change the LaMa CPU layout at run time (tuning endpoint). Takes effect for the next task;
+    the session is rebuilt when `threads` changes (caller unloads it)."""
+    global LAMA_PARALLEL, LAMA_THREADS, LAMA_PARALLEL_WHILE_EXTRACTING, _LAMA_RUN_SEM, _LAMA_SHARE_SEM
+    if parallel is not None:
+        LAMA_PARALLEL = max(1, int(parallel))
+        _LAMA_RUN_SEM = threading.BoundedSemaphore(LAMA_PARALLEL)
+    if threads is not None:
+        LAMA_THREADS = max(1, int(threads))
+    if while_extracting is not None:
+        LAMA_PARALLEL_WHILE_EXTRACTING = max(1, int(while_extracting))
+        _LAMA_SHARE_SEM = threading.BoundedSemaphore(LAMA_PARALLEL_WHILE_EXTRACTING)
+    return {"lama_parallel": LAMA_PARALLEL, "lama_threads": LAMA_THREADS,
+            "lama_parallel_while_extracting": LAMA_PARALLEL_WHILE_EXTRACTING}
+
+
 def set_extracting(active: bool):
     """Tell LaMa that OCR is running at the same time (stream mode): share the CPU."""
     if active:
@@ -252,7 +268,7 @@ def _load_torch_lama():
     try:
         import torch
     except ImportError:
-        logger.info("[LaMa] PyTorch not installed -> ONNX (lama_fp32.onnx)")
+        logger.info("[LaMa] PyTorch not installed -> ONNX on the CPU")
         return None
     try:
         if not torch.cuda.is_available():

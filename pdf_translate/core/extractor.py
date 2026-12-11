@@ -268,8 +268,8 @@ def _get_comic_detector():
     return _COMIC_DETECTOR_SESSION
 
 def _detector_options(ort):
-    from core.hardware import ort_quiet_threads
-    return ort_quiet_threads(ort.SessionOptions())
+    from core.hardware import ort_quiet_threads, ort_threads
+    return ort_threads(ort_quiet_threads(ort.SessionOptions()), "DETECTOR_THREADS")
 
 
 def _detector_opt_path():
@@ -712,6 +712,11 @@ def _manga_ocr_batch(mocr, images, batch_size: int = MANGA_OCR_BATCH) -> list:
             texts.append(post_process(mocr.tokenizer.decode(row, skip_special_tokens=True)).strip())
     return texts
 
+
+# Pages extracted at the same time. The detector and MangaOCR each run one page at a time
+# (locks), so more workers only overlap one page's detection with another page's OCR.
+EXTRACT_WORKERS = max(1, int(os.getenv("EXTRACT_WORKERS", "2")))                  # stream / overlap
+EXTRACT_WORKERS_SERIAL = max(1, int(os.getenv("EXTRACT_WORKERS_SERIAL", "4")))    # serial mode
 
 # MangaOCR crops are cut from a raster this many times finer than the 850 px detection raster.
 # MangaOCR scales every crop to 224x224 anyway, so a finer crop costs nothing in the model; small
@@ -1172,7 +1177,7 @@ class PDFLayoutExtractor:
             pages_to_extract = list(range(1, self.num_pages + 1))
         
         # CPU Multi-threading executor (limit max_workers to prevent RAM/VRAM overload)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=EXTRACT_WORKERS_SERIAL) as executor:
             futures = {
                 executor.submit(self._extract_single_page, self.pdf_path, page_num, source_lang): page_num
                 for page_num in pages_to_extract
@@ -1204,7 +1209,7 @@ class PDFLayoutExtractor:
         else:
             pages_to_extract = list(range(1, self.num_pages + 1))
         
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=EXTRACT_WORKERS) as executor:
             loop = asyncio.get_running_loop()
             
             # Process in strict chunks to prevent OCR from running ahead and stealing VRAM from the LLM

@@ -63,5 +63,6 @@ flowchart LR
 | 模型加速 (偵測裁剪 / 長方形輸入、OCR 解碼器拆開 + KV cache、LaMa 任意輸入大小、ORT 不空轉) | pdf_translate/optimize_models.py, core/extractor.py, core/manga_ocr_onnx.py, core/hardware.py, core/renderer.py, setup_models.ps1 |
 | 消字 / 排版 (含封閉氣泡判斷、LaMa 視窗) | core/renderer.py, core/lama_worker.py, core/fonts.py |
 | 顯存調度 | core/gpu_budget.py, core/hardware.py |
+| 本機調參 (執行緒 / 並行數，不重啟) | pdf_translate/main.py (/api/v1/debug/tune), core/renderer.py (set_lama_layout), core/extractor.py (EXTRACT_WORKERS), core/hardware.py (ort_threads) |
 | Excel 台本 / 校對 | core/document_skill.py |
 | 術語表編輯 (網頁) | templates/index.html (termsEditor), pdf_translate/main.py (/api/v1/terms), core/engine.py (read_series_terms, write_series_terms), data/terms/<系列>.json |

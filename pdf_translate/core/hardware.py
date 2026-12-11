@@ -25,6 +25,17 @@ _FAKE_ADAPTERS = ("microsoft basic", "remote", "virtual", "parsec", "displaylink
                   "hyper-v", "indirect")
 
 
+def ort_threads(opts, env_name: str):
+    """Intra-op thread count of one model from an environment variable (0 / unset: ORT decides)."""
+    try:
+        n = int(os.getenv(env_name, "0") or 0)
+    except ValueError:
+        n = 0
+    if n > 0:
+        opts.intra_op_num_threads = n
+    return opts
+
+
 def ort_quiet_threads(opts):
     """Make an ONNX Runtime session's worker threads sleep, not spin, while they wait for work.
     Detector, MangaOCR and LaMa run at the same time (stream mode, parallel LaMa runs); spinning

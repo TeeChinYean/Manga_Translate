@@ -67,7 +67,7 @@ try:
 except ImportError:
     pass
 
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, StreamingResponse, FileResponse, Response
 from typing import List, Optional
 from pydantic import BaseModel
@@ -1579,6 +1579,76 @@ def estimate_font_sizes(req: "FontSizeRequest") -> dict:
                   "lines": list(by_id[bid][8]) if bid in by_id else [],
                   "vertical": bool(by_id[bid][6].get("vertical")) if bid in by_id else False}
             for bid, (blk, est) in blocks.items()}
+
+
+# ── Speed tuning on this machine, without a restart (this computer only) ─────────────
+TUNE_ENV = ("ORT_SPIN", "DETECTOR_THREADS", "MANGA_OCR_THREADS", "MANGA_OCR_ENC_BATCH", "MANGA_OCR_KV_CACHE",
+            "MANGA_OCR_SPLIT")                                   # read when a model is (re)loaded
+TUNE_LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost"}
+
+
+class TuneRequest(BaseModel):
+    env: dict = {}                    # TUNE_ENV names -> value ("" removes it)
+    lama_parallel: Optional[int] = None
+    lama_threads: Optional[int] = None
+    lama_parallel_while_extracting: Optional[int] = None
+    lama_min_side: Optional[int] = None
+    extract_workers: Optional[int] = None
+    extract_workers_serial: Optional[int] = None
+    render_concurrency: Optional[int] = None
+    ocr_crop_scale: Optional[float] = None
+
+
+def tuning_state() -> dict:
+    from core import renderer as _r, extractor as _e
+    return {"env": {k: os.environ.get(k, "") for k in TUNE_ENV},
+            **_r.set_lama_layout(), "lama_min_side": _r.LAMA_MIN_SIDE,
+            "extract_workers": _e.EXTRACT_WORKERS, "extract_workers_serial": _e.EXTRACT_WORKERS_SERIAL,
+            "render_concurrency": RENDER_CONCURRENCY, "ocr_crop_scale": _e.OCR_CROP_SCALE,
+            "cpu": os.cpu_count()}
+
+
+@app.get("/api/v1/debug/tune")
+async def get_tuning():
+    return tuning_state()
+
+
+@app.post("/api/v1/debug/tune")
+async def set_tuning(req: TuneRequest, request: Request):
+    """Change thread / parallelism settings and reload the models so the next task uses them.
+    Only from this computer, and only while no task is running. Nothing is saved: a restart
+    brings back the defaults (put values that turn out better into the environment)."""
+    global RENDER_CONCURRENCY
+    if (request.client.host if request.client else "") not in TUNE_LOCAL_HOSTS:
+        raise HTTPException(status_code=403, detail="Tuning is only allowed from this computer.")
+    if any(s.get("status") in ("processing", "review") for s in status_db.values()):
+        raise HTTPException(status_code=409, detail="A task is running.")
+    bad = [k for k in req.env if k not in TUNE_ENV]
+    if bad:
+        raise HTTPException(status_code=400, detail=f"Not tunable: {bad}")
+    from core import renderer as _r, extractor as _e
+    for k, v in req.env.items():
+        if str(v) == "":
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = str(v)
+    _r.set_lama_layout(req.lama_parallel, req.lama_threads, req.lama_parallel_while_extracting)
+    if req.lama_min_side is not None:
+        _r.LAMA_MIN_SIDE = min(_r.LAMA_SIZE, max(128, int(req.lama_min_side)))
+    if req.extract_workers is not None:
+        _e.EXTRACT_WORKERS = max(1, int(req.extract_workers))
+    if req.extract_workers_serial is not None:
+        _e.EXTRACT_WORKERS_SERIAL = max(1, int(req.extract_workers_serial))
+    if req.render_concurrency is not None:
+        RENDER_CONCURRENCY = max(1, int(req.render_concurrency))
+    if req.ocr_crop_scale is not None:
+        _e.OCR_CROP_SCALE = min(4.0, max(1.0, float(req.ocr_crop_scale)))
+    # models are created again, with the new settings, by the next task
+    await asyncio.to_thread(_e.unload_models, True)
+    await asyncio.to_thread(_r.unload_models)
+    state = tuning_state()
+    logger.info(f"[Tune] {state}")
+    return state
 
 
 class TermItem(BaseModel):
