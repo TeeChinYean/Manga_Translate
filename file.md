@@ -52,6 +52,7 @@
 - test_manga_gpu_fallback.py — MangaOCR GPU 失敗改 CPU
 - test_gpu_budget.py — 4GB 卡上 LLM 旁邊的 GPU 分配
 - test_pipeline_speed.py — stream 模式選擇、LaMa 讓出 CPU、下載檔刪除重試
+- test_ocr_crop_scale.py — OCR 小圖是 2 倍解析度、框座標不變、框編輯器重新辨識也一樣
 - test_bubble_guard.py — 封閉氣泡判斷 (有框氣泡 / 黑底灰白氣泡 / 描邊字 / 開放白底)、氣泡只擦字不進 LaMa、描邊字仍連白邊一起擦
 - test_lama_window.py — LaMa 視窗大小 (最小 / 長方形 / 縮小 / 不超出頁面)、只改遮罩內像素、固定模型仍用 512、優化器 (需 onnx)
 - test_terms_api.py — 術語檔讀寫、無效詞條、同系列共用、/api/v1/terms

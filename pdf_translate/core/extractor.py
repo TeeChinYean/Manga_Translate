@@ -713,10 +713,22 @@ def _manga_ocr_batch(mocr, images, batch_size: int = MANGA_OCR_BATCH) -> list:
     return texts
 
 
+# MangaOCR crops are cut from a raster this many times finer than the 850 px detection raster.
+# MangaOCR scales every crop to 224x224 anyway, so a finer crop costs nothing in the model; small
+# balloons are then not blurred before they get there. Measured 2026-12-12 (vol. 5, p16-30): 27
+# lines read differently at x2; checked by eye: 11 better, 5 worse, 11 equally right / wrong
+# (e.g. "否見せはウコク族...技拶" -> "舌見せはラコタ族...挨拶"). 1 = the old crops.
+try:
+    OCR_CROP_SCALE = min(4.0, max(1.0, float(os.getenv("OCR_CROP_SCALE", "2"))))
+except ValueError:
+    OCR_CROP_SCALE = 2.0
+
+
 def ocr_region(pdf_path, page_num, bbox, source_lang="Japanese") -> str:
     """OCR one rectangle of a page (box editor: a box the user drew by hand).
-    bbox = [x0, y0, x1, y1] in PDF points, origin top-left. Same raster scale as page
-    extraction (page height 850 px). Japanese: MangaOCR, then RapidOCR as fallback."""
+    bbox = [x0, y0, x1, y1] in PDF points, origin top-left. Same raster scale as the OCR crops
+    of page extraction (850 px page height x OCR_CROP_SCALE for Japanese). Japanese: MangaOCR,
+    then RapidOCR as fallback."""
     from PIL import Image
     doc = fitz.open(pdf_path)
     try:
@@ -728,12 +740,17 @@ def ocr_region(pdf_path, page_num, bbox, source_lang="Japanese") -> str:
         scale = 850.0 / max(1.0, float(page.rect.height))
         pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=rect, alpha=False)
         crop = np.frombuffer(pix.samples, dtype=np.uint8).reshape((pix.height, pix.width, 3)).copy()
+        crop_fine = crop
+        if source_lang == "Japanese" and OCR_CROP_SCALE > 1.0:
+            fine = scale * OCR_CROP_SCALE
+            pix = page.get_pixmap(matrix=fitz.Matrix(fine, fine), clip=rect, alpha=False)
+            crop_fine = np.frombuffer(pix.samples, dtype=np.uint8).reshape((pix.height, pix.width, 3)).copy()
     finally:
         doc.close()
     if source_lang == "Japanese":
         mocr = _get_manga_ocr()
         if mocr is not None:
-            img = Image.fromarray(crop)
+            img = Image.fromarray(crop_fine)
             if img.width < 16 or img.height < 16:
                 img = img.resize((max(img.width, 32), max(img.height, 32)), Image.LANCZOS)
             texts = _manga_ocr_batch(mocr, [img])
@@ -1322,6 +1339,15 @@ class PDFLayoutExtractor:
         _t = _time.time()
         pix = page.get_pixmap(matrix=fitz.Matrix(SCALE, SCALE), alpha=False)
         img_np = np.frombuffer(pix.samples, dtype=np.uint8).reshape((pix.height, pix.width, 3))
+        # finer raster of the same page for the MangaOCR crops (boxes stay in 850 px coordinates)
+        fine_k, img_fine = 1.0, img_np
+        if source_lang == "Japanese" and OCR_CROP_SCALE > 1.0:
+            try:
+                pix_fine = page.get_pixmap(matrix=fitz.Matrix(SCALE * OCR_CROP_SCALE, SCALE * OCR_CROP_SCALE), alpha=False)
+                img_fine = np.frombuffer(pix_fine.samples, dtype=np.uint8).reshape((pix_fine.height, pix_fine.width, 3))
+                fine_k = OCR_CROP_SCALE
+            except Exception as fine_err:
+                logger.warning(f"[OCR] Page {page_num}: fine raster failed ({fine_err}); 850 px crops are used")
         doc.close()
         
         # 2. Text Region Detection (Comic-Text-Detector ONNX with CRAFT fallback)
@@ -1421,8 +1447,19 @@ class PDFLayoutExtractor:
 
         manga_cache = {}
 
+        def _crop_fine(x0, y0, x1, y1, pad):
+            """Same region as _crop(), cut from the finer raster."""
+            if fine_k == 1.0:
+                return _crop(x0, y0, x1, y1, pad)
+            if _crop(x0, y0, x1, y1, pad) is None:
+                return None
+            fh, fw = img_fine.shape[:2]
+            cx0, cy0 = max(0, int((x0 - pad) * fine_k)), max(0, int((y0 - pad) * fine_k))
+            cx1, cy1 = min(fw, int(round((x1 + pad) * fine_k))), min(fh, int(round((y1 + pad) * fine_k)))
+            return img_fine[cy0:cy1, cx0:cx1] if cx1 > cx0 and cy1 > cy0 else None
+
         def _manga_crop_image(x0, y0, x1, y1):
-            crop_np = _crop(x0, y0, x1, y1, 8)
+            crop_np = _crop_fine(x0, y0, x1, y1, 8)
             if crop_np is None or crop_np.size == 0:
                 return None
             crop_img = Image.fromarray(crop_np)
@@ -1438,7 +1475,7 @@ class PDFLayoutExtractor:
             if (x0, y0, x1, y1) in manga_cache:
                 return manga_cache[(x0, y0, x1, y1)]
             try:
-                crop_np = _crop(x0, y0, x1, y1, 8)
+                crop_np = _crop_fine(x0, y0, x1, y1, 8)
                 if crop_np is None or crop_np.size == 0:
                     return ""
                 crop_img = Image.fromarray(crop_np)
@@ -1467,7 +1504,7 @@ class PDFLayoutExtractor:
                     mocr = _get_manga_ocr()
                     if mocr is not None:
                         try:
-                            return (mocr(Image.fromarray(_crop(x0, y0, x1, y1, 8))) or "").strip()
+                            return (mocr(Image.fromarray(_crop_fine(x0, y0, x1, y1, 8))) or "").strip()
                         except Exception as e2:
                             logger.error(f"[!] MangaOCR (CPU retry) failed on crop: {e2}")
                     return ""
