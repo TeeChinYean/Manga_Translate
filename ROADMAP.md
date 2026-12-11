@@ -95,8 +95,8 @@ flowchart TD
   - 支持配置远程/局域网 OpenAI 兼容接口，允许高端用户使用专用翻译大卡。
 - [ ] **动态漫画专用术语表 (Glossary / Terminology)**：
   - 允许在 Web 前端即时添加角色人名对照表（如 `レフ・レピシウス -> 莱夫·莱皮修斯`），大模型在翻译时强制遵循专有名词字典。
-- [ ] **上下文连贯翻译 (Multi-turn Context Sliding Window)**：
-  - 将上一页对白摘要注入当前页 Prompt，改善长对话语境脱节问题。
+- [x] **上下文连贯翻译 (Multi-turn Context Sliding Window)**（2026-12-11 完成）：
+  - 每批翻译附上前面最后 6 句「原文 → 译文」作为参考（`TRANSLATE_CONTEXT_LINES`），改善批次开头语境脱节。
 
 ---
 

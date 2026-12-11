@@ -56,7 +56,7 @@ flowchart LR
 | 本地 LLM 啟動 (llama.cpp) | core/llama_local.py, core/engine.py, setup_llama.ps1 |
 | 網頁託管 / 區網 / 登入 | pdf_translate/main.py (HOST/PORT), core/auth.py, start_web_app.bat, start_web_app.ps1 |
 | MTP / KV cache / 顯存檢查 | core/llama_local.py, core/engine.py |
-| 翻譯 | core/engine.py, core/local_translator.py, core/text_check.py |
+| 翻譯 (含跨批次上下文) | core/engine.py, core/local_translator.py, core/text_check.py |
 | 擷取 / OCR | core/extractor.py, core/manga_ocr_onnx.py, core/manga_worker.py (torch 可選) |
 | 安裝 | setup_env.ps1, setup_models.ps1, setup_llama.ps1, pyproject.toml, uv.lock |
 | 模型加速 (偵測裁剪 / 長方形輸入、OCR 解碼器拆開、ORT 不空轉) | pdf_translate/optimize_models.py, core/extractor.py, core/manga_ocr_onnx.py, core/hardware.py, core/renderer.py, setup_models.ps1 |

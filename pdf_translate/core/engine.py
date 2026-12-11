@@ -542,6 +542,45 @@ def _safe_series_file(key: str) -> str:
     return safe or "_default"
 
 
+# ── Dialogue context carried from one LLM batch to the next ──────────────────
+# stream mode sends ~12 lines per call. Without the lines before them the model does not know
+# who is talking to whom at the start of a batch. The last TRANSLATE_CONTEXT_LINES
+# source -> translation pairs of the running task are shown as reference only (the JSON
+# schema of the reply still lists the new IDs only). 0 = off.
+TRANSLATE_CONTEXT_LINES = max(0, int(os.getenv("TRANSLATE_CONTEXT_LINES", "6")))
+CONTEXT_LINE_MAX_CHARS = 60
+_RECENT_LINES = []            # [(source, translation)] of the running task, oldest first
+_RECENT_LOCK = threading.Lock()
+
+
+def reset_dialogue_context() -> None:
+    """A new task starts: forget the previous dialogue."""
+    with _RECENT_LOCK:
+        _RECENT_LINES.clear()
+
+
+def _remember_lines(pairs) -> None:
+    with _RECENT_LOCK:
+        for src, dst in pairs:
+            src, dst = (src or "").strip(), (dst or "").strip()
+            if src and dst:
+                _RECENT_LINES.append((src[:CONTEXT_LINE_MAX_CHARS], dst[:CONTEXT_LINE_MAX_CHARS]))
+        del _RECENT_LINES[:-32]
+
+
+def _context_prompt(n: int = None) -> str:
+    """Prompt block with the last n translated lines ("" when there are none / n is 0)."""
+    n = TRANSLATE_CONTEXT_LINES if n is None else n
+    if n <= 0:
+        return ""
+    with _RECENT_LOCK:
+        pairs = _RECENT_LINES[-n:]
+    if not pairs:
+        return ""
+    return ("【前文（已经译好，只用来理解上下文、统一称呼和语气；不要重新翻译，也不要输出）】\n"
+            + "\n".join(f"{src} → {dst}" for src, dst in pairs) + "\n")
+
+
 def set_active_series(name_or_filename: str) -> str:
     """Load the term files of one manga series (called once per task; tasks run one at a time).
     Creates an empty terms/<series>.json the user can fill in. Returns the series key."""
@@ -564,6 +603,7 @@ def set_active_series(name_or_filename: str) -> str:
             _PROPER_NOUNS_PATH, _AUTO_TERMS_PATH = "", ""
         ACTIVE_SERIES = key
         _load_terms()
+    reset_dialogue_context()
     logger.info(f"[Terms] series={key or '-'}: {len(_PROPER_NOUNS)} curated + {len(_AUTO_TERMS)} auto terms")
     return key
 
@@ -1196,7 +1236,11 @@ class HighPerformanceTranslationEngine:
                             blocks[idx]["translation_engine"] = "Google Translate API (未检测到 LLM)"
                         else:
                             blocks[idx]["translation_engine"] = UNTRANSLATED_ENGINE
+                finished_chunk = []     # lines of the previous chunk: context for the next one
                 while pending_chunks:
+                    if finished_chunk and not extra_hint:
+                        _remember_lines((blocks[idx].get("cleaned_text", ""), results[idx]) for idx in finished_chunk)
+                    finished_chunk = []
                     chunk_indices = pending_chunks.pop(0)
                     batch_texts = [blocks[idx].get("cleaned_text", "").strip() for idx in chunk_indices]
                     
@@ -1210,7 +1254,11 @@ class HighPerformanceTranslationEngine:
                             + "\n"
                         )
                     
-                    prompt_lines = ["以下是同一场景下的连续日语漫画台词，请根据连续对话上下文将其翻译为最自然流畅、符合角色语气性格的中文台词："]
+                    prompt_lines = []
+                    context_block = "" if extra_hint else _context_prompt()
+                    if context_block:
+                        prompt_lines.append(context_block)
+                    prompt_lines.append("以下是同一场景下的连续日语漫画台词，请根据连续对话上下文将其翻译为最自然流畅、符合角色语气性格的中文台词：")
                     for idx in chunk_indices:
                         raw_t = blocks[idx].get("cleaned_text", "").strip()
                         prompt_lines.append(f"ID: {idx} | 原文: {raw_t}")
@@ -1271,6 +1319,7 @@ class HighPerformanceTranslationEngine:
                         pending_chunks[:0] = [chunk_indices[:half], chunk_indices[half:]]
                         continue
 
+                    finished_chunk = chunk_indices
                     # Fallback for any untranslated blocks in this batch
                     for idx in chunk_indices:
                         if not results[idx]:
@@ -1315,6 +1364,9 @@ class HighPerformanceTranslationEngine:
                             #    same Japanese in a Chinese font, and nothing wrong gets cached (BUG.md B8).
                             if not results[idx] and raw_text:
                                 blocks[idx]["translation_engine"] = UNTRANSLATED_ENGINE
+
+                if finished_chunk and not extra_hint:
+                    _remember_lines((blocks[idx].get("cleaned_text", ""), results[idx]) for idx in finished_chunk)
 
             # Note: For Japanese, Qwen directly outputs localized, context-aware manga dialogues with glossary adherence.
             # Skipping the redundant 2nd polishing pass saves 5-15s per page and prevents dropping lines.

@@ -40,6 +40,7 @@
 | EXTRACT_VRAM_RESERVE_MB | 0 | GPU 擷取時保留不用的顯存 (預設全部使用) |
 | PIPELINE_MODE | auto | auto：LaMa 在 CPU 時 stream (擷取+翻譯+消字同時)，GPU LaMa 時 overlap；也可 serial / overlap / overlap_render |
 | TRANSLATE_BATCH_LINES | 12 | 每次送給 Qwen 的行數。2026-12-10 實測第5巻 25 頁 (stream)：6→133.4s、**12→130.2s**、24→140.6s、36→145.8s、48→145.4s；越大 LLM 總時間越少但開始得晚、尾段越長 |
+| TRANSLATE_CONTEXT_LINES | 6 | 每次翻譯時附上前面已翻好的幾句當上下文 (只給模型參考，不會重翻)；0 = 關閉 |
 | LAMA_PARALLEL_WHILE_EXTRACTING | LAMA_PARALLEL 的一半 | stream 模式擷取中同時跑的 LaMa 數，讓 OCR 保有 CPU |
 | DETECTOR_OPT | 1 | 0 = 不用加速版偵測模型 (comic-text-detector.opt.onnx) |
 | DETECTOR_RECT | 1 | 0 = 偵測一律用 1024x1024；1 = 直式頁用 1024x768 等長方形輸入 (只在 CPU) |

@@ -453,3 +453,10 @@
 - 開關：`DETECTOR_OPT=0`、`DETECTOR_RECT=0`、`MANGA_OCR_SPLIT=0`、`MANGA_OCR_ENC_BATCH=16`、`ORT_SPIN=1` 可各自還原。
 - 還沒做（量過，收益較小）：解碼器 self-attention 的 KV cache（OCR 再省約 20%）。LaMa 佔重繪 88%（Conv 為主，3 s / 次），圖優化等級與執行緒空轉都幫不上。
 - 狀態：Done（尚未在 Windows + GPU 上實跑；Windows 上請重新執行一次 `setup_models.ps1`，檔案已由本次工作產生在 data/models/）
+
+### [Translate] 跨批次上下文（2026-12-11）
+- 說明：stream 模式每次只送約 12 句給 Qwen，批次開頭的句子看不到前面的對話。現在每批會附上本任務最後 6 句「原文 → 譯文」當參考（`TRANSLATE_CONTEXT_LINES`，0 = 關閉）。回覆的 JSON schema 仍只允許新的 ID，所以前文不會被重翻或輸出。
+- 涉及檔案：`core/engine.py`（`reset_dialogue_context`、`_remember_lines`、`_context_prompt`、`translate_batch`）、`test/test_dialogue_context.py`
+- 實作要點：同一次呼叫的多個 chunk 之間也會帶上；語言檢查的重譯不帶也不記錄；`set_active_series`（每個任務開始）時清空；每句最多 60 字。多約 150 個 prompt token（GPU 上約 0.15 秒 / 次）。
+- 實測（Qwen3.5-4B Q4_K_M，llama.cpp b13171，Linux CPU，第5巻 26-27 頁各 8 句）：模型只輸出新 ID；「別に？」有上下文時譯成「没什么？」，沒有時是「没……吗？」。其餘句子差異不大。
+- 狀態：Done（GPU 上的速度影響未實測）
