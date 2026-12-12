@@ -512,7 +512,7 @@
 | 偵測模型 int8 靜態量化（16 頁校正） | 665 → 550 ms / 頁（1.21 倍），但 35 頁 302 個框全部消失、文字遮罩 IoU 0.14 | 壞掉且只快兩成，不做 |
 | LLM 輸出改成「ID\|譯文」取代 JSON | 同一批 10 句：115 → 104 個輸出 token（譯文還變長了） | 只省約一成，不做 |
 | 每批翻譯在 LLM 以外的固定開銷 | translate_batch 31 s 中只有 0.2 s 不在 LLM 呼叫內 | 沒有可省的 |
-| LLM 兩個 slot 同時翻 | 需要 GPU，VM 上量不出來 | 待 Windows 實測 |
+| LLM 兩個 slot 同時翻 | 需要 GPU，VM 上量不出來 | 2026-12-12 已做：72.2 → 54.9 s，見「同時翻譯兩批」 |
 
 ### 2026-12-12 Windows 實測（RTX 3050 Laptop 4GB + Ryzen 5 7535HS，第5巻 1-25 頁，stream 模式）
 - 總時間：優化前 130.2-145.8 s（12/10 六次）→ 23:33 109.8 s → 23:47 102.6 s → 00:33 90.7 s → 01:06 83.1 s。新模型檔（偵測 opt / 1024x768、MangaOCR cached、lama_dyn）在 Windows 的 onnxruntime-directml 上都正常載入。
@@ -575,4 +575,13 @@
 - 上下文：一批開始時，前一批常常還沒翻完，原本附的「前文」會少掉最接近的那幾句。現在每批開始時先登記自己的原文（`_context_begin`），後面的批次會看到「已翻好的前文」加上「前一批正在翻譯的原文」；翻完再補上譯文（`_context_end`），順序照頁序而不是完成順序。一次一批時行為和之前完全一樣。
 - 涉及檔案：`core/async_stages.py`（`translate_concurrency`、`translate_call`、`wait_for_room`）、`core/engine.py`（`_context_begin`、`_context_end`、`_context_text`）、`main.py`（`translate_concurrency()`）、`test/test_translate_concurrency.py`
 - 實測（Linux VM，CPU 版 llama-server `--parallel 2`，真的 Qwen）：兩批同時送出、各自只輸出自己的 ID；第二批的提示裡有第一批的原文；兩批都完成後上下文依頁序排列。
-- 狀態：功能完成，預設仍是 1（`LLAMA_SLOTS=1`）。Windows 上整條流程的效果還沒量，量完再決定預設值。
+- 實測（Windows，RTX 3050 4 GB，第5巻 1-25 頁 stream，1 / 2 個 slot 交替各 3 次）：
+  | | 總時間 | 擷取完成 | LLM 請求時間合計 |
+  |---|---|---|---|
+  | 1 個 slot | 70.7 / 76.1 / 69.8 s（平均 72.2） | 63.1-70.3 s | 50.3-50.9 s（一次一個） |
+  | 2 個 slot | 54.4 / 56.2 / 54.0 s（平均 54.9） | 46.2-49.8 s | 59.2-62.5 s（兩個同時，實際約 31 s） |
+  - 快 24%。LLM 不再是最慢的一段，現在卡在 CPU（擷取 + 重繪）。
+  - 顯存 3511 → 3559 MB（+48 MB）。168 句全部由 Qwen 翻出，沒有失敗或退回 Google。
+  - 語言檢查要求重譯的句數：1 個 slot 每次 1-4 句，2 個 slot 每次 4-6 句。樣本太少看不出是不是真的變多，先記下來。
+  - 譯文只抽看了一段（第 12-16 頁），沒有逐句和 1 個 slot 的結果比對。
+- 狀態：Done。預設改成有 GPU 時 2 個 slot（`llm_slots()`），CPU 模式維持 1。

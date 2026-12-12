@@ -117,7 +117,7 @@ def build_cmd(binary: str, model: str, ctx: int, cpu_only: bool = False, extra: 
     cmd = [binary, "--model", model,
            "--host", "127.0.0.1", "--port", str(LLAMA_PORT),
            "--ctx-size", str(ctx),
-           "--parallel", str(llm_slots()),   # one slot by default: the app sends one request at a time
+           "--parallel", str(llm_slots()),   # one slot per translation batch in flight
            "--n-gpu-layers", "0" if cpu_only else "99",
            "--load-mode", "none"]            # no mmap: weights go to VRAM without a mapped RAM copy
                                              # (llama.cpp b13xxx removed --no-mmap)
@@ -130,11 +130,20 @@ def build_cmd(binary: str, model: str, ctx: int, cpu_only: bool = False, extra: 
 
 
 def llm_slots() -> int:
-    """llama-server request slots (LLAMA_SLOTS, default 1). The context is shared between them."""
+    """llama-server request slots = translation batches in flight (LLAMA_SLOTS).
+    Default 2 with a GPU: two batches decoded together give 1.6-1.7x the tokens per second
+    (RTX 3050, 2026-12-12: 25 pages 72.2 s -> 54.9 s, +48 MB VRAM). 1 on the CPU, where two
+    requests only share the same cores. The context (--ctx-size) is divided between the slots."""
+    default = 1
     try:
-        return max(1, min(4, int(os.getenv("LLAMA_SLOTS", "1") or 1)))
+        from core.hardware import gpu_available
+        default = 2 if gpu_available() else 1          # False with CPU_ONLY=1
+    except Exception:
+        pass
+    try:
+        return max(1, min(4, int(os.getenv("LLAMA_SLOTS", "") or default)))
     except ValueError:
-        return 1
+        return default
 
 
 def _cpu_only() -> bool:

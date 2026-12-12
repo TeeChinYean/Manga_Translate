@@ -31,7 +31,7 @@
 | LLAMA_MTP | auto | auto = GGUF 有 MTP 層才開；1 / 0 強制 |
 | APP_PASSWORD | (空；區網模式自動產生) | 網頁登入密碼 |
 | LLM_EXPECTED_VRAM_MB | (自動量測) | 手動指定 LLM 完整在顯存時的用量 |
-| LLAMA_SLOTS | 1 | llama-server 同時處理幾個請求 (`--parallel`)。上下文由各 slot 平分：2 個時每個 4096 token，一批 12 句最多用到約 2200，夠用；`context_chunk_size` 調到 30 句以上才會超過（會自動對半拆開重試） |
+| LLAMA_SLOTS | 有 GPU 時 2，否則 1 | llama-server 同時處理幾個請求 (`--parallel`)。2026-12-12 實測第5巻 25 頁：1 個 72.2 s → 2 個 54.9 s，顯存 3511 → 3559 MB。上下文由各 slot 平分：2 個時每個 4096 token，一批 12 句最多用到約 2200，夠用；`context_chunk_size` 調到 30 句以上才會超過（會自動對半拆開重試） |
 | TRANSLATE_CONCURRENCY | 跟 LLAMA_SLOTS | stream / overlap 模式同時送幾批翻譯。每批仍照頁序開始；serial 模式不受影響 |
 | LLAMA_ARGS | (空) | 額外 llama-server 參數 |
 | PDF_LLM_MAX_CTX | 8192 | LLM 上下文 |

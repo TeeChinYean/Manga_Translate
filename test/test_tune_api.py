@@ -71,6 +71,9 @@ class TuneApiTests(unittest.TestCase):
     def test_llm_slots_restart_llama_server(self):
         from core import engine, llama_local
         old = os.environ.get("LLAMA_SLOTS")
+        no_gpu = mock.patch("core.hardware.gpu_available", return_value=False)   # default: 1 slot
+        no_gpu.start()
+        self.addCleanup(no_gpu.stop)
         try:
             os.environ.pop("LLAMA_SLOTS", None)
             self.assertEqual(llama_local.llm_slots(), 1)

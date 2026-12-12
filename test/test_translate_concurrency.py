@@ -164,12 +164,19 @@ class SettingTests(unittest.TestCase):
             import main
         except Exception as e:                                        # pragma: no cover
             self.skipTest(f"main not importable: {e}")
-        cases = [({}, 1), ({"LLAMA_SLOTS": "2"}, 2), ({"LLAMA_SLOTS": "2", "TRANSLATE_CONCURRENCY": "1"}, 1),
-                 ({"TRANSLATE_CONCURRENCY": "3"}, 3), ({"TRANSLATE_CONCURRENCY": "x"}, 1), ({"LLAMA_SLOTS": "9"}, 4)]
-        for env, expected in cases:
+        from core import llama_local
+        # (GPU found, environment) -> calls in flight
+        cases = [(False, {}, 1), (True, {}, 2), (True, {"LLAMA_SLOTS": "1"}, 1), (False, {"LLAMA_SLOTS": "2"}, 2),
+                 (True, {"TRANSLATE_CONCURRENCY": "1"}, 1), (False, {"TRANSLATE_CONCURRENCY": "3"}, 3),
+                 (False, {"TRANSLATE_CONCURRENCY": "x"}, 1), (True, {"LLAMA_SLOTS": "x"}, 2), (False, {"LLAMA_SLOTS": "9"}, 4)]
+        for gpu, env, expected in cases:
             clean = {k: v for k, v in os.environ.items() if k not in ("LLAMA_SLOTS", "TRANSLATE_CONCURRENCY")}
-            with mock.patch.dict(os.environ, {**clean, **env}, clear=True):
-                self.assertEqual(main.translate_concurrency(), expected, env)
+            with mock.patch.dict(os.environ, {**clean, **env}, clear=True), \
+                    mock.patch("core.hardware.gpu_available", return_value=gpu):
+                self.assertEqual(main.translate_concurrency(), expected, (gpu, env))
+                if "TRANSLATE_CONCURRENCY" not in env:
+                    cmd = llama_local.build_cmd("srv", "m.gguf", 8192)
+                    self.assertEqual(cmd[cmd.index("--parallel") + 1], str(expected), "one server slot per call")
 
 
 if __name__ == "__main__":

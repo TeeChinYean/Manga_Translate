@@ -1683,11 +1683,12 @@ class TuneRequest(BaseModel):
 
 def tuning_state() -> dict:
     from core import renderer as _r, extractor as _e
+    from core.llama_local import llm_slots as _llm_slots
     return {"env": {k: os.environ.get(k, "") for k in TUNE_ENV},
             **_r.set_lama_layout(), "lama_min_side": _r.LAMA_MIN_SIDE,
             "extract_workers": _e.EXTRACT_WORKERS, "extract_workers_serial": _e.EXTRACT_WORKERS_SERIAL,
             "render_concurrency": RENDER_CONCURRENCY, "ocr_crop_scale": _e.OCR_CROP_SCALE,
-            "llm_slots": int(os.environ.get("LLAMA_SLOTS", "1") or 1), "cpu": os.cpu_count(),
+            "llm_slots": _llm_slots(), "cpu": os.cpu_count(),
             "cpu_plan": _cpu_budget.plan() if _cpu_budget.enabled() else None}
 
 
@@ -1730,7 +1731,8 @@ async def set_tuning(req: TuneRequest, request: Request):
     await asyncio.to_thread(_e.unload_models, True)
     await asyncio.to_thread(_r.unload_models)
     llm_ok = None
-    if req.llm_slots is not None and int(req.llm_slots) != int(os.environ.get("LLAMA_SLOTS", "1") or 1):
+    from core.llama_local import llm_slots as _llm_slots
+    if req.llm_slots is not None and int(req.llm_slots) != _llm_slots():
         os.environ["LLAMA_SLOTS"] = str(max(1, min(4, int(req.llm_slots))))
         from core.engine import restart_llm
         llm_ok = await asyncio.to_thread(restart_llm)
