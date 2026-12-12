@@ -89,8 +89,11 @@ class MangaOcrOnnx:
         opts = ort.SessionOptions()
         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         try:
+            from core import cpu_budget
             from core.hardware import ort_quiet_threads, ort_threads
-            ort_threads(ort_quiet_threads(opts), "MANGA_OCR_THREADS")   # OCR runs next to the detector and LaMa
+            # OCR runs next to LaMa: it gets the extraction share of the cores, not all of them
+            ort_threads(ort_quiet_threads(opts), "MANGA_OCR_THREADS",
+                        cpu_budget.share("extract_threads", 0) if list(providers)[:1] == ["CPUExecutionProvider"] else 0)
         except ImportError:
             pass
         self.int8 = self._model_file("encoder_model").endswith("_int8.onnx")

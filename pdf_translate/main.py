@@ -60,10 +60,14 @@ try:
 except ImportError:
     pass
 
+from core import cpu_budget as _cpu_budget
 try:
     import cv2
-    cv2.setNumThreads(num_cores)
-    logging.info(f"⚡ [CPU Optimizer] OpenCV thread pool size set to {num_cores} cores.")
+    # OpenCV only does small jobs here (resize, Telea, morphology): with the CPU plan it must not
+    # take every logical CPU away from the models
+    _cv_threads = _cpu_budget.share("cv_threads", num_cores)
+    cv2.setNumThreads(_cv_threads)
+    logging.info(f"⚡ [CPU Optimizer] OpenCV thread pool size set to {_cv_threads}.")
 except ImportError:
     pass
 
@@ -1606,7 +1610,8 @@ def tuning_state() -> dict:
             **_r.set_lama_layout(), "lama_min_side": _r.LAMA_MIN_SIDE,
             "extract_workers": _e.EXTRACT_WORKERS, "extract_workers_serial": _e.EXTRACT_WORKERS_SERIAL,
             "render_concurrency": RENDER_CONCURRENCY, "ocr_crop_scale": _e.OCR_CROP_SCALE,
-            "llm_slots": int(os.environ.get("LLAMA_SLOTS", "1") or 1), "cpu": os.cpu_count()}
+            "llm_slots": int(os.environ.get("LLAMA_SLOTS", "1") or 1), "cpu": os.cpu_count(),
+            "cpu_plan": _cpu_budget.plan() if _cpu_budget.enabled() else None}
 
 
 @app.get("/api/v1/debug/tune")

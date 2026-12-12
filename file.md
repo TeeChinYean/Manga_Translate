@@ -29,6 +29,7 @@
 - text_check.py — check_and_fix, find_issues …
 - document_skill.py — LocalDocumentSkill, read_corrections …
 - fonts.py — list_fonts, resolve_font
+- cpu_budget.py — enabled, logical_cpus, plan, share
 - hardware.py — gpu_info, gpu_available, cpu_only_forced, ort_quiet_threads, ort_threads, torch_cuda_available, torch_empty_cache
 - gpu_budget.py — free_vram_mb, plan_placement
 - manga_worker.py / lama_worker.py — worker_main (子程序)
@@ -52,6 +53,7 @@
 - test_manga_gpu_fallback.py — MangaOCR GPU 失敗改 CPU
 - test_gpu_budget.py — 4GB 卡上 LLM 旁邊的 GPU 分配
 - test_pipeline_speed.py — stream 模式選擇、LaMa 讓出 CPU、下載檔刪除重試
+- test_cpu_budget.py — CPU 分配不超過 CPU 數、可關閉、明確設定優先、llama-server 優先權
 - test_tune_api.py — 調參介面只限本機、設定生效並重新載入模型、任務進行中拒絕
 - test_ocr_crop_scale.py — OCR 小圖是 2 倍解析度、框座標不變、框編輯器重新辨識也一樣
 - test_bubble_guard.py — 封閉氣泡判斷 (有框氣泡 / 黑底灰白氣泡 / 描邊字 / 開放白底)、氣泡只擦字不進 LaMa、描邊字仍連白邊一起擦

@@ -151,6 +151,11 @@ def config_key(ctx: int) -> str:
 
 def _spawn(cmd, log_path):
     flags = 0x00000200 | 0x00000008 if os.name == "nt" else 0   # new process group | detached
+    if os.name == "nt" and os.getenv("LLAMA_PRIORITY", "above").strip().lower() != "normal":
+        # The GPU does the work, but one CPU thread has to feed it. When detector / OCR / LaMa
+        # keep every core busy that thread waits its turn and the GPU idles (2026-12-10 log:
+        # 28 ms per token during a job, 15 ms when idle). Above-normal priority lets it go first.
+        flags |= 0x00008000                                      # ABOVE_NORMAL_PRIORITY_CLASS
     log = open(log_path, "ab")
     try:
         return subprocess.Popen(cmd, cwd=os.path.dirname(cmd[0]) or None, stdin=subprocess.DEVNULL,

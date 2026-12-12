@@ -41,6 +41,10 @@ def _default_lama_layout(cpu: int):
 
 _CPU = os.cpu_count() or 4
 _DEF_PAR, _DEF_THR = _default_lama_layout(_CPU)
+from core import cpu_budget as _cpu_budget
+if _cpu_budget.enabled():
+    # one CPU plan for detector / MangaOCR / LaMa (core.cpu_budget): LaMa keeps to its share
+    _DEF_PAR, _DEF_THR = _cpu_budget.plan()["lama_parallel"], _cpu_budget.plan()["lama_threads"]
 LAMA_PARALLEL = max(1, int(os.getenv("LAMA_PARALLEL", str(_DEF_PAR))))
 LAMA_THREADS = max(1, int(os.getenv("LAMA_THREADS", str(_DEF_THR if "LAMA_PARALLEL" not in os.environ
                                                          else max(1, _CPU // LAMA_PARALLEL)))))
@@ -48,7 +52,8 @@ _LAMA_RUN_SEM = threading.BoundedSemaphore(LAMA_PARALLEL)
 # 'stream' mode renders while OCR still runs: both are CPU-bound. While extraction is active
 # only LAMA_PARALLEL_WHILE_EXTRACTING LaMa runs at once (default half), so OCR keeps its cores.
 LAMA_PARALLEL_WHILE_EXTRACTING = max(1, int(os.getenv("LAMA_PARALLEL_WHILE_EXTRACTING",
-                                                      str(max(1, LAMA_PARALLEL // 2)))))
+                                                      str(_cpu_budget.share("lama_parallel_while_extracting",
+                                                                            max(1, LAMA_PARALLEL // 2))))))
 _LAMA_SHARE_SEM = threading.BoundedSemaphore(LAMA_PARALLEL_WHILE_EXTRACTING)
 _EXTRACTING = threading.Event()
 

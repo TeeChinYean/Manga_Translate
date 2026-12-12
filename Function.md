@@ -14,6 +14,7 @@
 | core/local_translator.py | 本地翻譯備援 | — |
 | core/text_check.py | 譯文檢查與重譯提示 | — |
 | core/document_skill.py | Excel 台本匯出 / 回填 | fonts |
+| core/cpu_budget.py | 統一的 CPU 分配：偵測 / OCR (一次一頁、不同時跑) 共用擷取份額，LaMa 一份，OpenCV 2 執行緒；總數不超過邏輯 CPU 數 | 被 extractor, manga_ocr_onnx, renderer, main 使用 |
 | core/fonts.py / hardware.py / gpu_budget.py | 字型、GPU 偵測、顯存預算；hardware.ort_quiet_threads 關掉 ORT 執行緒空轉 (偵測 / OCR / LaMa 共用) | hardware |
 | core/llm_filter.py | 舊 OCR 後處理 (目前沒被引用) | — |
 | setup_env.ps1 / setup_models.ps1 | uv 建 .venv；下載 ONNX 模型，最後執行 optimize_models.py | pyproject.toml, uv.lock, optimize_models.py |

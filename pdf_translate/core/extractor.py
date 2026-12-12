@@ -268,8 +268,9 @@ def _get_comic_detector():
     return _COMIC_DETECTOR_SESSION
 
 def _detector_options(ort):
+    from core import cpu_budget
     from core.hardware import ort_quiet_threads, ort_threads
-    return ort_threads(ort_quiet_threads(ort.SessionOptions()), "DETECTOR_THREADS")
+    return ort_threads(ort_quiet_threads(ort.SessionOptions()), "DETECTOR_THREADS", cpu_budget.share("extract_threads", 0))
 
 
 def _detector_opt_path():
@@ -714,9 +715,11 @@ def _manga_ocr_batch(mocr, images, batch_size: int = MANGA_OCR_BATCH) -> list:
 
 
 # Pages extracted at the same time. The detector and MangaOCR each run one page at a time
-# (locks), so more workers only overlap one page's detection with another page's OCR.
-EXTRACT_WORKERS = max(1, int(os.getenv("EXTRACT_WORKERS", "2")))                  # stream / overlap
-EXTRACT_WORKERS_SERIAL = max(1, int(os.getenv("EXTRACT_WORKERS_SERIAL", "4")))    # serial mode
+# (locks), so more workers only overlap one page's detection with another page's OCR: both
+# then want every core. With the CPU plan (core.cpu_budget) it is one page at a time.
+from core import cpu_budget as _cpu_budget
+EXTRACT_WORKERS = max(1, int(os.getenv("EXTRACT_WORKERS", str(_cpu_budget.share("extract_workers", 2)))))                # stream / overlap
+EXTRACT_WORKERS_SERIAL = max(1, int(os.getenv("EXTRACT_WORKERS_SERIAL", str(_cpu_budget.share("extract_workers", 4)))))  # serial mode
 
 # MangaOCR crops are cut from a raster this many times finer than the 850 px detection raster.
 # MangaOCR scales every crop to 224x224 anyway, so a finer crop costs nothing in the model; small

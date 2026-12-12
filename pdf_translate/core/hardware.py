@@ -25,12 +25,14 @@ _FAKE_ADAPTERS = ("microsoft basic", "remote", "virtual", "parsec", "displaylink
                   "hyper-v", "indirect")
 
 
-def ort_threads(opts, env_name: str):
-    """Intra-op thread count of one model from an environment variable (0 / unset: ORT decides)."""
+def ort_threads(opts, env_name: str, planned: int = 0):
+    """Intra-op thread count of one model: the environment variable when set (> 0), else
+    `planned` (its share in core.cpu_budget), else ORT decides."""
     try:
         n = int(os.getenv(env_name, "0") or 0)
     except ValueError:
         n = 0
+    n = n if n > 0 else int(planned or 0)
     if n > 0:
         opts.intra_op_num_threads = n
     return opts

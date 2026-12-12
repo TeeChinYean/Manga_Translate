@@ -530,3 +530,15 @@
   結論：同一組設定兩次就差到 41 秒（83.1 vs 124.2），雜訊比各配置之間的差距大，**沒有哪一組能確定比預設好，預設值不改**。開空轉的兩次都在最慢的一群。可能的雜訊來源（沒有驗證）：筆電溫度 / 電源模式、專案放在 OneDrive 資料夾（每次任務寫入約 140 MB 會觸發同步）。
 - LaMa 模型在 Windows 上載入要 14-24 秒（VM 2 秒），載入期間擷取會停住；正常使用時啟動就預先載入，不受影響。
 - LLM（`/api/v1/debug/llm_bench`，每個請求 12 句）：1 個 slot 58.8-62.6 token/s；`LLAMA_SLOTS=2` 兩個請求同時送 101.2 token/s（1.6-1.7 倍），llama-server 帶 MTP 正常啟動。目前翻譯一次只送一個請求，而且 stream 模式下翻譯藏在擷取後面（翻譯完成只比擷取晚 6-8 秒），所以改成並行翻譯目前只能省幾秒；等擷取再變快才值得做。
+
+### [全局] 統一的 CPU 分配：模型之間不互搶（2026-12-12）
+- 問題：偵測和 MangaOCR 各自開滿實體核心數的執行緒，又同時擷取兩頁；LaMa 再加最多 3 個並行；OpenCV 用全部邏輯 CPU。Windows 實測每個模型都只有單獨跑時一半以下的速度。
+- 做法（`core/cpu_budget.py`，`CPU_BUDGET=0` 關閉）：
+  - 預算 = 邏輯 CPU 數 − 保留（≥ 8 個 CPU 時保留 2 個給網頁伺服器、PyMuPDF、llama-server 等）。
+  - 擷取一次一頁，偵測和 OCR 不會同時跑，共用「擷取份額」；LaMa 在擷取進行中只跑 1 個，用自己的份額；擷取結束後最多 3 個並行。12 個 CPU：擷取 7 + LaMa 3；8 個：4 + 2；4 個：3 + 1。
+  - OpenCV 執行緒 12 → 2。
+  - Windows 上 llama-server 以高於一般的優先權啟動（`LLAMA_PRIORITY=normal` 關閉）：GPU 在算，但要有一條 CPU 執行緒餵它，CPU 被佔滿時它不用排隊。
+  - 明確設定的環境變數（`DETECTOR_THREADS`、`LAMA_THREADS`、`EXTRACT_WORKERS` …）仍然優先。
+- 涉及檔案：`core/cpu_budget.py`（新增）、`core/extractor.py`、`core/manga_ocr_onnx.py`、`core/renderer.py`、`core/hardware.py`、`core/llama_local.py`、`main.py`、`test/test_cpu_budget.py`
+- 實測（Linux VM，4 個邏輯 CPU，擷取 15 頁 + 重繪 10 頁同時跑）：舊預設 41.0 s；只算實體核心 (2+1 執行緒) 48.6 s；現在的分配 (3+1) 39.9 s。VM 上本來就沒有互搶的損失，所以只是持平。
+- 狀態：Done，**Windows 上的效果還沒量**（昨晚單次測量的雜訊有 ±20 秒，要每組重複幾次才能下結論）
