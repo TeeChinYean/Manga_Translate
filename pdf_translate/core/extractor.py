@@ -365,7 +365,7 @@ def _run_comic_detector(img_rgb: np.ndarray, session, out_seg=None) -> list:
 
     inp = (canvas.astype(np.float32) / 255.0).transpose((2, 0, 1))[None, ...]
 
-    with _COMIC_DETECTOR_LOCK:
+    with _COMIC_DETECTOR_LOCK, _cpu_budget.model_gate():
         outs = session.run(None, {'images': inp})
     blk, seg = outs[0], outs[1]          # a third output ('det') exists only in the downloaded model
 
@@ -715,8 +715,8 @@ def _manga_ocr_batch(mocr, images, batch_size: int = MANGA_OCR_BATCH) -> list:
 
 
 # Pages extracted at the same time. The detector and MangaOCR each run one page at a time
-# (locks), so more workers only overlap one page's detection with another page's OCR: both
-# then want every core. With the CPU plan (core.cpu_budget) it is one page at a time.
+# (locks). With the CPU plan (core.cpu_budget) a gate also keeps the two models from running at
+# the same time, so the second worker only overlaps its page preparation with the other page's model.
 from core import cpu_budget as _cpu_budget
 EXTRACT_WORKERS = max(1, int(os.getenv("EXTRACT_WORKERS", str(_cpu_budget.share("extract_workers", 2)))))                # stream / overlap
 EXTRACT_WORKERS_SERIAL = max(1, int(os.getenv("EXTRACT_WORKERS_SERIAL", str(_cpu_budget.share("extract_workers", 4)))))  # serial mode

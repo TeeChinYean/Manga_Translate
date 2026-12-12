@@ -29,7 +29,7 @@
 - text_check.py — check_and_fix, find_issues …
 - document_skill.py — LocalDocumentSkill, read_corrections …
 - fonts.py — list_fonts, resolve_font
-- cpu_budget.py — enabled, logical_cpus, plan, share
+- cpu_budget.py — enabled, model_gate, logical_cpus, plan, share
 - hardware.py — gpu_info, gpu_available, cpu_only_forced, ort_quiet_threads, ort_threads, torch_cuda_available, torch_empty_cache
 - gpu_budget.py — free_vram_mb, plan_placement
 - manga_worker.py / lama_worker.py — worker_main (子程序)

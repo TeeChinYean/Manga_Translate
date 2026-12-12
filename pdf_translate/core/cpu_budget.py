@@ -14,8 +14,12 @@ server, PyMuPDF, OpenCV, llama-server's driver thread and the rest of the comput
 threads never outnumber the CPUs. (Counting physical cores only was tried on a 2-core / 4-thread
 VM: 2 + 1 threads 48.6 s, 3 + 1 threads 40.3 s, old defaults 41.0 s. The hyper-threads are worth using.)
 
-    extraction   one page at a time; detector and MangaOCR never run together, so they share
-                 `extract_threads`
+    extraction   detector and MangaOCR never run together (model_gate), so they share
+                 `extract_threads`. Two pages are still prepared at once: while one page is in
+                 a model, the other one is rasterised, cropped and post-processed (that part is
+                 single-threaded Python and would otherwise leave the model threads idle).
+                 Measured on the 12-CPU laptop, 25 pages, 3 runs each: strictly one page at a
+                 time 69.3 / 72.4 / 71.7 s, old defaults 70.4 / 64.3 / 69.4 s.
     LaMa         one run with `lama_threads` threads while pages are still being extracted;
                  `lama_parallel` runs once extraction is done
     OpenCV       `cv_threads`
@@ -23,7 +27,17 @@ VM: 2 + 1 threads 48.6 s, 3 + 1 threads 40.3 s, old defaults 41.0 s. The hyper-t
 CPU_BUDGET=0 switches the plan off (the old defaults). An explicit setting (DETECTOR_THREADS,
 MANGA_OCR_THREADS, LAMA_THREADS, LAMA_PARALLEL, EXTRACT_WORKERS ...) always wins over the plan.
 """
+import contextlib
 import os
+import threading
+
+_MODEL_GATE = threading.Lock()
+
+
+def model_gate():
+    """Held while an extraction model (detector or MangaOCR) runs: one at a time, each with the
+    whole extraction share. A no-op when the plan is switched off."""
+    return _MODEL_GATE if enabled() else contextlib.nullcontext()
 
 
 def enabled() -> bool:
@@ -45,7 +59,7 @@ def plan(cpus: int = None) -> dict:
         "cpus": n,
         "budget": budget,
         "extract_threads": extract,
-        "extract_workers": 1,
+        "extract_workers": 2 if n >= 4 else 1,
         "lama_threads": lama,
         # concurrent runs share one thread pool: N runs use N + (lama_threads - 1) threads
         "lama_parallel": max(1, min(3, budget - (lama - 1))),

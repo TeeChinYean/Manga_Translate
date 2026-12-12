@@ -49,9 +49,9 @@
 | MANGA_OCR_KV_CACHE | 1 | 0 = 不用帶 self-attention cache 的解碼器 (decoder_cached)，改用 decoder_step。只在 CPU 使用 |
 | MANGA_OCR_ENC_BATCH | CPU 1 / GPU 64 | MangaOCR 編碼器每次處理幾張小圖。2026-12-11 實測 4 核 16 張 int8：16→1.69s、8→1.71s、4→1.61s、2→1.51s、**1→1.36s** |
 | PASSTHROUGH_PAGES | 1 | 沒有譯文要畫的頁不重繪：PDF 放原頁、ZIP 放原圖。0 = 每頁都重繪 (舊行為) |
-| CPU_BUDGET | 1 | 統一分配 CPU (core/cpu_budget.py)：模型的執行緒加起來不超過邏輯 CPU 數 − 保留 (≥8 個 CPU 時保留 2)。12 個 CPU：擷取 7 + LaMa 3；一次擷取一頁；OpenCV 2 執行緒。0 = 舊預設 (各自全開) |
-| EXTRACT_WORKERS | 1 (CPU_BUDGET=0 時 2) | stream / overlap 模式同時擷取幾頁 |
-| EXTRACT_WORKERS_SERIAL | 1 (CPU_BUDGET=0 時 4) | serial 模式同時擷取幾頁 |
+| CPU_BUDGET | 1 | 統一分配 CPU (core/cpu_budget.py)：模型的執行緒加起來不超過邏輯 CPU 數 − 保留 (≥8 個 CPU 時保留 2)。12 個 CPU：擷取 7 + LaMa 3；偵測和 OCR 不同時跑 (model_gate)；OpenCV 2 執行緒。0 = 舊預設 (各自全開) |
+| EXTRACT_WORKERS | 2 | stream / overlap 模式同時準備幾頁 (有 CPU 分配時，兩頁的模型仍然一次只跑一個) |
+| EXTRACT_WORKERS_SERIAL | 2 (CPU_BUDGET=0 時 4) | serial 模式同時準備幾頁 |
 | DETECTOR_THREADS | 0 | 偵測模型的 ORT 執行緒數；0 = 用 CPU 分配的值 (CPU_BUDGET=0 時 ORT 自己決定) |
 | MANGA_OCR_THREADS | 0 | MangaOCR 的 ORT 執行緒數；0 = 同上 |
 | LLAMA_PRIORITY | above | Windows 上 llama-server 的優先權高於一般 (CPU 被模型佔滿時，餵 GPU 的那條執行緒不用排隊)；normal = 不調整 |

@@ -63,6 +63,16 @@ def post_process(text: str) -> str:
     return _h2z(text)
 
 
+def _model_gate():
+    """One extraction model at a time (core.cpu_budget); nothing when used outside the app."""
+    try:
+        from core import cpu_budget
+        return cpu_budget.model_gate()
+    except ImportError:
+        import contextlib
+        return contextlib.nullcontext()
+
+
 def _carried_kind(a, b) -> str:
     """How a tensor of the split decoder follows the batch, from runs with 2 and 3 images:
     'rows' = one row per image, 'count' = holds the batch size, 'const' = the same for any batch."""
@@ -356,7 +366,7 @@ class MangaOcrOnnx:
         if not images:
             return []
         x = np.stack([self.preprocess(im) for im in images]).astype(np.float32)
-        with self.lock:
+        with self.lock, _model_gate():
             eb = max(1, self.enc_batch)
             hidden = np.concatenate([self.encoder.run(None, {"pixel_values": x[i:i + eb]})[0]
                                      for i in range(0, len(x), eb)])
