@@ -569,3 +569,10 @@
 - 實測（Linux VM 4 核，第5巻 6-30 頁）：Telea 3.84 s → 1.03 s；583 個區塊直接塗色。被擦掉的 183 萬個像素裡，和舊結果相差超過 8 個灰階的有 0.24%（Telea 會把旁邊的灰色抹進來，現在是純底色）；遮罩以外的像素完全不變。
 - 同時量了其他想法：Telea 只處理遮罩附近的小塊——只快 15% 而且結果不一樣，不做；JPEG 存檔關掉 optimize——25 頁只省 0.2 s、檔案大 3%，不做。
 - 狀態：Done（Windows 上還沒量）
+
+### [Translate] 同時翻譯兩批（2026-12-12）
+- 說明：stream / overlap 模式原本一次只送一批（約 12 句）給 Qwen。現在可以同時送幾批，數量跟著 llama-server 的 slot 數（`LLAMA_SLOTS`，`TRANSLATE_CONCURRENCY` 可另外指定）。每批仍照頁序開始；翻好的頁誰先好誰先重繪。slot 都在忙時不會再多拿頁，擷取的節奏和原本一樣由翻譯控制。
+- 上下文：一批開始時，前一批常常還沒翻完，原本附的「前文」會少掉最接近的那幾句。現在每批開始時先登記自己的原文（`_context_begin`），後面的批次會看到「已翻好的前文」加上「前一批正在翻譯的原文」；翻完再補上譯文（`_context_end`），順序照頁序而不是完成順序。一次一批時行為和之前完全一樣。
+- 涉及檔案：`core/async_stages.py`（`translate_concurrency`、`translate_call`、`wait_for_room`）、`core/engine.py`（`_context_begin`、`_context_end`、`_context_text`）、`main.py`（`translate_concurrency()`）、`test/test_translate_concurrency.py`
+- 實測（Linux VM，CPU 版 llama-server `--parallel 2`，真的 Qwen）：兩批同時送出、各自只輸出自己的 ID；第二批的提示裡有第一批的原文；兩批都完成後上下文依頁序排列。
+- 狀態：功能完成，預設仍是 1（`LLAMA_SLOTS=1`）。Windows 上整條流程的效果還沒量，量完再決定預設值。

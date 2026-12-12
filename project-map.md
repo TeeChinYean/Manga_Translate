@@ -44,6 +44,7 @@ flowchart LR
   MOCR --> HW
   MAIN --> UI & AUTH
   MAIN --> ENG & EXT & REN & DOC & TC & FON & HW & GPU & ASYNC
+  MAIN -->|"llm_slots"| LL
   PIPE --> ENG & EXT & REN & GPU
   ENG --> LL & LT
   EXT --> MW & HW & MOCR

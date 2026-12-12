@@ -193,6 +193,17 @@ RENDER_CONCURRENCY = max(1, int(os.getenv("RENDER_CONCURRENCY", "3")))  # pages 
 DEFAULT_STREAM_BATCH_LINES = max(0, int(os.getenv("TRANSLATE_BATCH_LINES", str(DEFAULT_CONTEXT_CHUNK))))
 
 
+def translate_concurrency() -> int:
+    """LLM batches translated at the same time in stream / overlap mode: one per llama-server
+    slot (LLAMA_SLOTS). TRANSLATE_CONCURRENCY overrides it."""
+    from core.llama_local import llm_slots
+    try:
+        wanted = int(os.getenv("TRANSLATE_CONCURRENCY", "0") or 0)
+    except ValueError:
+        wanted = 0
+    return max(1, min(4, wanted or llm_slots()))
+
+
 def clear_dir_contents(path: str) -> int:
     """Delete every file and sub-directory in `path` except .git* placeholders. Returns how many were removed."""
     try:
@@ -1031,7 +1042,8 @@ async def translation_worker():
             # stream / overlap: buffer pages until this many lines, then translate them together
             stream_batch_lines = max(0, int(task.get("translate_batch_lines", DEFAULT_STREAM_BATCH_LINES)))
             logger.info(f"[Pipeline] mode={pipeline_mode} context_chunk_size={context_chunk_size} "
-                        f"stream_batch_lines={stream_batch_lines if pipeline_mode != 'serial' else '-'}")
+                        f"stream_batch_lines={stream_batch_lines if pipeline_mode != 'serial' else '-'} "
+                        f"translate_concurrency={translate_concurrency() if pipeline_mode != 'serial' else 1}")
 
             try:
                 if pipeline_mode == "serial":
@@ -1078,6 +1090,7 @@ async def translation_worker():
                         page_lines=lambda page: len(page.get("blocks", [])),
                         # Several pages at once: CPU stages overlap while one page waits for LaMa
                         render_concurrency=RENDER_CONCURRENCY,
+                        translate_concurrency=translate_concurrency(),
                         # GPU LaMa: next to the translating LLM only if it fits once OCR is
                         # unloaded (fixed-ctx LLM), else wait for translation (B28)
                         # overlap: LaMa never runs beside the LLM, wait for ALL translation.

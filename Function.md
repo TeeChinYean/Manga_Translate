@@ -2,13 +2,13 @@
 
 | 檔案 | 用途 | 連接 |
 |---|---|---|
-| pdf_translate/main.py | FastAPI 伺服器、上傳 / 狀態 / 編輯 / 下載 / 術語表 API；`/api/v1/debug/tune` 只限本機，不重啟就能改執行緒 / 並行設定並重新載入模型 (調參用，不存檔)，`/api/v1/debug/llm_bench` 量本機 LLM 的每秒 token 數；沒有譯文的頁直接保留原頁 (`page_has_translation`、`original_page_image`、`write_result_zip`)；LaMa 在 CPU 時用 stream 模式；下載檔被占用時背景重試刪除；`HOST`、`PORT` 控制綁定位址，非本機時一定要密碼 | auth, engine, extractor, renderer, document_skill, text_check, fonts, hardware, gpu_budget, async_stages |
-| core/engine.py | 翻譯主邏輯；讀寫某系列的術語檔 (`read_series_terms` / `write_series_terms`，給網頁術語表用)；每批翻譯附上前幾句譯文當上下文 (`_context_prompt`，換任務時清空)；檢查並自動啟動 LLM (port 18089)；請求預設關閉 Qwen 思考；啟動後量顯存，被擠掉時重啟 (B29) | llama_local, local_translator |
+| pdf_translate/main.py | FastAPI 伺服器、上傳 / 狀態 / 編輯 / 下載 / 術語表 API；`/api/v1/debug/tune` 只限本機，不重啟就能改執行緒 / 並行設定並重新載入模型 (調參用，不存檔)，`/api/v1/debug/llm_bench` 量本機 LLM 的每秒 token 數；沒有譯文的頁直接保留原頁 (`page_has_translation`、`original_page_image`、`write_result_zip`)；LaMa 在 CPU 時用 stream 模式；下載檔被占用時背景重試刪除；`HOST`、`PORT` 控制綁定位址，非本機時一定要密碼 | auth, engine, llama_local, extractor, renderer, document_skill, text_check, fonts, hardware, gpu_budget, async_stages |
+| core/engine.py | 翻譯主邏輯；讀寫某系列的術語檔 (`read_series_terms` / `write_series_terms`，給網頁術語表用)；每批翻譯附上前幾句譯文當上下文 (`_context_begin` / `_context_end`，換任務時清空；同時翻兩批時，前一批還沒翻完的句子以原文附上)；檢查並自動啟動 LLM (port 18089)；請求預設關閉 Qwen 思考；啟動後量顯存，被擠掉時重啟 (B29) | llama_local, local_translator |
 | core/llama_local.py | 找 `llama/` 內的 llama-server 與 `models/*.gguf`，直接啟動 (無 Docker)，KV cache 預設 8-bit；讀 GGUF 判斷 MTP，MTP 啟動失敗自動改不帶 MTP；日誌寫到 data/llama-server.log | 被 engine 使用 |
 | core/manga_ocr_onnx.py | MangaOCR 用 ONNX Runtime 跑 (無 torch)：預設 int8 + greedy + no_repeat 3，解完的句子移出批次 (比 fp32 beam4 快約 8 倍)；int8 壞掉自動用 fp32；有 decoder_cross / decoder_step 時用拆開的解碼器，CPU 上有 decoder_cached 時用帶 cache 的；CPU 上編碼器一次一張 | 被 extractor 使用 |
 | pdf_translate/optimize_models.py | 一次性產生加速版模型：偵測模型去掉沒用到的 det 輸出、長方形輸入版本 (共用權重檔)；MangaOCR 解碼器拆成 cross (每張圖算一次) + step (每個字一次)，再加上 self-attention cache 版 (cached：每步只算新的一個字)；LaMa 改成任意輸入大小 (lama_dyn.onnx)。產生後自動和原模型比對 | 被 setup_models.ps1 呼叫；輸出給 extractor、manga_ocr_onnx 使用 |
 | core/auth.py | 區網登入 (HTTP Basic，APP_PASSWORD) | 被 main.py 使用 |
-| core/pipeline.py / async_stages.py | 擷取 → 翻譯 → 重繪 的流水線 | engine, extractor, renderer, gpu_budget |
+| core/pipeline.py / async_stages.py | 擷取 → 翻譯 → 重繪 的流水線；`translate_concurrency` 決定同時送幾批翻譯 (一個 LLM slot 一批) | engine, extractor, renderer, gpu_budget |
 | core/extractor.py | 偵測氣泡 + OCR；優先 ONNX MangaOCR，沒偵測模型時用 EasyOCR 或 RapidOCR；有加速版偵測模型時依頁面長寬選輸入大小 (`_detector_input_size`、`_rect_detector`)；MangaOCR 小圖從 2 倍解析度裁 (`OCR_CROP_SCALE`) | manga_ocr_onnx, manga_worker, hardware |
 | core/renderer.py | LaMa 消字 + 中文排版；有 lama_dyn.onnx 時小區域用小視窗 (`_lama_plan`、`_lama_inpaint_window`，最小 256)，否則固定 512；`_closed_bubble` 判斷文字是否在封閉氣泡內 (是：只擦字、保留氣泡，不走描邊字 / LaMa) | fonts, lama_worker, hardware |
 | core/local_translator.py | 本地翻譯備援 | — |

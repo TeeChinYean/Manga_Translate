@@ -54,6 +54,7 @@ async def run_three_stage_pipeline(
     page_lines: Callable[[Any], int] = lambda page: 1,
     render_concurrency: int = 1,
     hold_render_until_translate_done: Union[bool, Callable[[], bool]] = False,
+    translate_concurrency: int = 1,
 ) -> None:
     """
     Run producer -> translator -> renderer concurrently with bounded queues.
@@ -73,6 +74,10 @@ async def run_three_stage_pipeline(
       them in ONE call, so the LLM sees dialogue across pages. Used instead of translate_page.
 
     - `render_concurrency`: number of pages rendered at the same time (renderer workers).
+
+    - `translate_concurrency`: translation calls in flight at the same time (one per LLM server
+      slot). Calls start in reading order; their pages reach the renderer as each call finishes.
+      1 = one call at a time, the next pages are only taken when it is done.
 
     - `hold_render_until_translate_done`: rendering starts only after ALL translation finished
       (extract + translate still overlap). For GPU LaMa: it must not share the 4 GB card with
@@ -165,43 +170,54 @@ async def run_three_stage_pipeline(
                     fail(ex)
             render_gate.set()
 
+    batched = translate_batch is not None and batch_lines > 0
+    in_flight: set = set()
+    max_in_flight = max(1, int(translate_concurrency))
+
+    async def translate_call(pages: list) -> bool:
+        """One translation call; False = the pipeline is stopping."""
+        outs = await translate_batch(pages) if batched else [await translate_page(pages[0])]
+        for out in outs:
+            if out is not None and not await put(q_translated, out):
+                return False
+        return True
+
+    async def wait_for_room(until: int) -> bool:
+        """Wait until at most `until` calls are in flight; a failed call raises here."""
+        nonlocal in_flight
+        while len(in_flight) > until:
+            finished, in_flight = await asyncio.wait(in_flight, return_when=asyncio.FIRST_COMPLETED)
+            if not all([t.result() for t in finished]):
+                return False
+        return True
+
     async def translator():
         try:
-            if translate_batch is not None and batch_lines > 0:
-                await batched_translator()
-                return
+            buf, lines = [], 0
             while True:
-                page = await get(q_extracted)
-                if page is _DONE or check_cancel():
+                # no page is taken while every slot is busy: extraction keeps its back-pressure
+                if not await wait_for_room(max_in_flight - 1):
                     break
-                out = await translate_page(page)
-                if out is None:
-                    continue
-                if not await put(q_translated, out):
+                page = await get(q_extracted)
+                done = page is _DONE
+                if check_cancel():
+                    break
+                if not done:
+                    buf.append(page)
+                    lines += max(0, int(page_lines(page))) if batched else 0
+                if buf and (done or not batched or lines >= batch_lines):
+                    in_flight.add(asyncio.ensure_future(translate_call(buf)))
+                    buf, lines = [], 0
+                if done:
+                    await wait_for_room(0)
                     break
         except Exception as ex:
             fail(ex)
         finally:
+            if in_flight:      # stopping early: let the running calls end, as a single call always did
+                await asyncio.gather(*in_flight, return_exceptions=True)
             await put(q_translated, _DONE)
             translate_gate.set()
-
-    async def batched_translator():
-        buf, lines = [], 0
-        while True:
-            page = await get(q_extracted)
-            done = page is _DONE
-            if check_cancel():
-                return
-            if not done:
-                buf.append(page)
-                lines += max(0, int(page_lines(page)))
-            if buf and (done or lines >= batch_lines):
-                for out in await translate_batch(buf):
-                    if not await put(q_translated, out):
-                        return
-                buf, lines = [], 0
-            if done:
-                return
 
     async def renderer():
         try:

@@ -604,7 +604,8 @@ def write_series_terms(name_or_filename: str, terms) -> dict:
 # schema of the reply still lists the new IDs only). 0 = off.
 TRANSLATE_CONTEXT_LINES = max(0, int(os.getenv("TRANSLATE_CONTEXT_LINES", "6")))
 CONTEXT_LINE_MAX_CHARS = 60
-_RECENT_LINES = []            # [(source, translation)] of the running task, oldest first
+_RECENT_LINES = []            # [[source, translation]] of the running task, oldest first;
+                              # translation None = that line is being translated right now
 _RECENT_LOCK = threading.Lock()
 
 
@@ -619,8 +620,22 @@ def _remember_lines(pairs) -> None:
         for src, dst in pairs:
             src, dst = (src or "").strip(), (dst or "").strip()
             if src and dst:
-                _RECENT_LINES.append((src[:CONTEXT_LINE_MAX_CHARS], dst[:CONTEXT_LINE_MAX_CHARS]))
+                _RECENT_LINES.append([src[:CONTEXT_LINE_MAX_CHARS], dst[:CONTEXT_LINE_MAX_CHARS]])
         del _RECENT_LINES[:-32]
+
+
+def _context_text(n: int) -> str:
+    """Caller holds _RECENT_LOCK."""
+    done = [e for e in _RECENT_LINES if e[1]][-n:]
+    pending = [e for e in _RECENT_LINES if not e[1]][-n:]      # only with TRANSLATE_CONCURRENCY > 1
+    text = ""
+    if done:
+        text += ("【前文（已经译好，只用来理解上下文、统一称呼和语气；不要重新翻译，也不要输出）】\n"
+                 + "\n".join(f"{src} → {dst}" for src, dst in done) + "\n")
+    if pending:
+        text += ("【紧接在本批之前的原文（另一批正在翻译，只用来理解上下文；不要翻译，也不要输出）】\n"
+                 + "\n".join(src for src, _ in pending) + "\n")
+    return text
 
 
 def _context_prompt(n: int = None) -> str:
@@ -629,11 +644,38 @@ def _context_prompt(n: int = None) -> str:
     if n <= 0:
         return ""
     with _RECENT_LOCK:
-        pairs = _RECENT_LINES[-n:]
-    if not pairs:
-        return ""
-    return ("【前文（已经译好，只用来理解上下文、统一称呼和语气；不要重新翻译，也不要输出）】\n"
-            + "\n".join(f"{src} → {dst}" for src, dst in pairs) + "\n")
+        return _context_text(n)
+
+
+def _context_begin(sources):
+    """A chunk starts: returns (prompt block, handle). Its lines are registered at once, so a
+    chunk that starts while this one is still being translated sees them as source text, in
+    reading order, instead of missing the lines just before it."""
+    if TRANSLATE_CONTEXT_LINES <= 0:
+        return "", []
+    with _RECENT_LOCK:
+        text = _context_text(TRANSLATE_CONTEXT_LINES)
+        handle = [[(s or "").strip()[:CONTEXT_LINE_MAX_CHARS], None] for s in sources]
+        _RECENT_LINES.extend(handle)
+        del _RECENT_LINES[:-32]
+    return text, handle
+
+
+def _context_end(handle, translations=()) -> None:
+    """The chunk is done: fill in the translations; lines without one are forgotten."""
+    if not handle:
+        return
+    translations = list(translations) + [""] * len(handle)
+    with _RECENT_LOCK:
+        dropped = set()
+        for entry, dst in zip(handle, translations):
+            dst = (dst or "").strip()[:CONTEXT_LINE_MAX_CHARS]
+            if entry[0] and dst:
+                entry[1] = dst
+            else:
+                dropped.add(id(entry))
+        if dropped:
+            _RECENT_LINES[:] = [e for e in _RECENT_LINES if id(e) not in dropped]
 
 
 def set_active_series(name_or_filename: str) -> str:
@@ -1291,11 +1333,7 @@ class HighPerformanceTranslationEngine:
                             blocks[idx]["translation_engine"] = "Google Translate API (未检测到 LLM)"
                         else:
                             blocks[idx]["translation_engine"] = UNTRANSLATED_ENGINE
-                finished_chunk = []     # lines of the previous chunk: context for the next one
                 while pending_chunks:
-                    if finished_chunk and not extra_hint:
-                        _remember_lines((blocks[idx].get("cleaned_text", ""), results[idx]) for idx in finished_chunk)
-                    finished_chunk = []
                     chunk_indices = pending_chunks.pop(0)
                     batch_texts = [blocks[idx].get("cleaned_text", "").strip() for idx in chunk_indices]
                     
@@ -1310,7 +1348,8 @@ class HighPerformanceTranslationEngine:
                         )
                     
                     prompt_lines = []
-                    context_block = "" if extra_hint else _context_prompt()
+                    # the lines before this chunk (previous chunk / page batch) as reference
+                    context_block, context_lines = ("", []) if extra_hint else _context_begin(batch_texts)
                     if context_block:
                         prompt_lines.append(context_block)
                     prompt_lines.append("以下是同一场景下的连续日语漫画台词，请根据连续对话上下文将其翻译为最自然流畅、符合角色语气性格的中文台词：")
@@ -1372,9 +1411,9 @@ class HighPerformanceTranslationEngine:
                         half = (len(chunk_indices) + 1) // 2
                         logger.warning(f"[Qwen Batch] {len(chunk_indices)}-line chunk failed, retrying as {half} + {len(chunk_indices) - half}")
                         pending_chunks[:0] = [chunk_indices[:half], chunk_indices[half:]]
+                        _context_end(context_lines)
                         continue
 
-                    finished_chunk = chunk_indices
                     # Fallback for any untranslated blocks in this batch
                     for idx in chunk_indices:
                         if not results[idx]:
@@ -1420,8 +1459,7 @@ class HighPerformanceTranslationEngine:
                             if not results[idx] and raw_text:
                                 blocks[idx]["translation_engine"] = UNTRANSLATED_ENGINE
 
-                if finished_chunk and not extra_hint:
-                    _remember_lines((blocks[idx].get("cleaned_text", ""), results[idx]) for idx in finished_chunk)
+                    _context_end(context_lines, [results[idx] for idx in chunk_indices])
 
             # Note: For Japanese, Qwen directly outputs localized, context-aware manga dialogues with glossary adherence.
             # Skipping the redundant 2nd polishing pass saves 5-15s per page and prevents dropping lines.
