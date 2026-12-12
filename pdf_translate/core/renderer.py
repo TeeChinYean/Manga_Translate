@@ -887,6 +887,9 @@ def _grow_box_in_clean(gray: np.ndarray, box, others, max_factor: float = GROW_M
     return x0, y0, x1, y1
 
 
+TELEA_FLAT_FILL = os.getenv("TELEA_FLAT_FILL", "1") != "0"   # 0 = Telea for every glyph (old behaviour)
+
+
 def _fast_telea_inpaint(img_pil: Image.Image, mask_pil: Image.Image) -> Image.Image:
     """
     Lightning-fast, texture-preserving inpainting using OpenCV Telea diffusion.
@@ -901,6 +904,14 @@ def _fast_telea_inpaint(img_pil: Image.Image, mask_pil: Image.Image) -> Image.Im
     _, mask_bin = cv2.threshold(mask_np, 10, 255, cv2.THRESH_BINARY)
     if np.count_nonzero(mask_bin) == 0:
         return img_pil
+
+    if TELEA_FLAT_FILL:
+        # Glyphs lying in flat white (a balloon) or flat black need no diffusion: paint them
+        # with the surrounding colour. Telea's time grows with the masked area, and most text is
+        # in white balloons (25 pages, 4 CPU cores: Telea 3.85 s -> see FEATURES.md).
+        mask_bin = _flat_fill_holes(img_np, mask_bin, stat="telea_flat_fill")
+        if np.count_nonzero(mask_bin) == 0:
+            return Image.fromarray(img_np)
 
     img_bgr = cv2.cvtColor(img_np, cv2.COLOR_RGB2BGR)
     inpainted_bgr = cv2.inpaint(img_bgr, mask_bin, inpaintRadius=4, flags=cv2.INPAINT_TELEA)
@@ -1065,7 +1076,7 @@ FLAT_WHITE_MIN = 235    # flat white balloon / page
 FLAT_BLACK_MAX = 25     # flat black area
 
 
-def _flat_fill_holes(img: np.ndarray, mask_bin: np.ndarray) -> np.ndarray:
+def _flat_fill_holes(img: np.ndarray, mask_bin: np.ndarray, stat: str = "lama_flat_fill") -> np.ndarray:
     """Fill (in place) mask components whose surrounding ring is flat white or flat black with
     the ring's median colour; return the mask with those components removed."""
     n, labels, stats, _ = cv2.connectedComponentsWithStats((mask_bin > 0).astype(np.uint8), 8)
@@ -1093,7 +1104,7 @@ def _flat_fill_holes(img: np.ndarray, mask_bin: np.ndarray) -> np.ndarray:
         sel = comp > 0
         img[Y0:Y1, X0:X1][sel] = colour
         out[Y0:Y1, X0:X1][sel] = 0
-        _rstat("lama_flat_fill", 0.0)
+        _rstat(stat, 0.0)
     return out
 
 
@@ -1796,7 +1807,7 @@ def _merge_into(target: np.ndarray, x0: int, y0: int, x1: int, y1: int, mask: np
 
 # ── Main Renderer Class ────────────────────────────────────────────────────────
 # Bump whenever rendering output changes, so page JPEG caches from older logic are not reused.
-RENDER_CACHE_VERSION = "2026-12-12-bubble-guard"
+RENDER_CACHE_VERSION = "2026-12-12-telea-flat-fill"
 
 
 class PDFLayoutRenderer:
