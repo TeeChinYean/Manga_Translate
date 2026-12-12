@@ -10,7 +10,7 @@ from core import cpu_budget, hardware, llama_local
 class PlanTests(unittest.TestCase):
     def test_twelve_thread_laptop_and_small_machines(self):
         p = cpu_budget.plan(12)
-        self.assertEqual((p["extract_threads"], p["lama_threads"], p["extract_workers"]), (7, 3, 2))
+        self.assertEqual((p["extract_threads"], p["lama_threads"], p["extract_workers"]), (7, 3, 1))
         self.assertEqual((p["lama_parallel"], p["lama_parallel_while_extracting"], p["cv_threads"]), (3, 1, 2))
         self.assertEqual((cpu_budget.plan(4)["extract_threads"], cpu_budget.plan(4)["lama_threads"]), (3, 1))
         self.assertEqual((cpu_budget.plan(8)["extract_threads"], cpu_budget.plan(8)["lama_threads"]), (4, 2))

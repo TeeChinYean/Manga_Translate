@@ -715,8 +715,9 @@ def _manga_ocr_batch(mocr, images, batch_size: int = MANGA_OCR_BATCH) -> list:
 
 
 # Pages extracted at the same time. The detector and MangaOCR each run one page at a time
-# (locks). With the CPU plan (core.cpu_budget) a gate also keeps the two models from running at
-# the same time, so the second worker only overlaps its page preparation with the other page's model.
+# (locks). With the CPU plan (core.cpu_budget) it is one page at a time, and a gate keeps the two
+# models from running together even when more workers are configured (measured: two workers
+# behind the gate were slower than one, see core/cpu_budget.py).
 from core import cpu_budget as _cpu_budget
 EXTRACT_WORKERS = max(1, int(os.getenv("EXTRACT_WORKERS", str(_cpu_budget.share("extract_workers", 2)))))                # stream / overlap
 EXTRACT_WORKERS_SERIAL = max(1, int(os.getenv("EXTRACT_WORKERS_SERIAL", str(_cpu_budget.share("extract_workers", 4)))))  # serial mode
