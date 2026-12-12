@@ -66,6 +66,7 @@ flowchart LR
 | 消字 / 排版 (含封閉氣泡判斷、LaMa 視窗) | core/renderer.py, core/lama_worker.py, core/fonts.py |
 | 顯存調度 | core/gpu_budget.py, core/hardware.py |
 | CPU 分配 (模型之間不互搶) | core/cpu_budget.py, core/extractor.py, core/manga_ocr_onnx.py, core/renderer.py, pdf_translate/main.py, core/llama_local.py (優先權) |
+| 沒有譯文的頁保留原頁 | pdf_translate/main.py (page_has_translation, original_page_image, write_result_zip) |
 | 本機調參 (執行緒 / 並行數，不重啟) | pdf_translate/main.py (/api/v1/debug/tune), core/renderer.py (set_lama_layout), core/extractor.py (EXTRACT_WORKERS), core/hardware.py (ort_threads) |
 | Excel 台本 / 校對 | core/document_skill.py |
 | 術語表編輯 (網頁) | templates/index.html (termsEditor), pdf_translate/main.py (/api/v1/terms), core/engine.py (read_series_terms, write_series_terms), data/terms/<系列>.json |

@@ -239,6 +239,68 @@ def drop_last_result() -> None:
         shutil.rmtree(d, ignore_errors=True)
 
 
+# A page with nothing to draw (no text found, or nothing translated) is not rendered at all: the
+# output PDF gets the original page itself (no rasterising, no JPEG re-compression) and the
+# image ZIP gets the page's own picture. PASSTHROUGH_PAGES=0 renders every page as before.
+PASSTHROUGH_PAGES = os.getenv("PASSTHROUGH_PAGES", "1") != "0"
+
+
+def page_has_translation(page: dict, translated_text_map: dict) -> bool:
+    """True when at least one text block of the page has a translation to draw."""
+    p_num = page.get("page_num")
+    return any((translated_text_map.get((p_num, b.get("id")), "") or "").strip() for b in page.get("blocks", []))
+
+
+def original_page_image(doc, page_num: int):
+    """(bytes, extension) of the page's own picture when the page is exactly one embedded JPEG /
+    PNG that fills it (a scanned manga page), else None: the caller rasterises the page."""
+    try:
+        page = doc[page_num - 1]
+        images = page.get_images(full=True)
+        if len(images) != 1 or page.rotation or page.get_text("text").strip():
+            return None
+        xref = images[0][0]
+        rects = page.get_image_rects(xref)
+        if len(rects) != 1 or abs(rects[0] & page.rect) < 0.98 * abs(page.rect):
+            return None
+        info = doc.extract_image(xref)
+        ext = (info.get("ext") or "").lower()
+        if ext not in ("jpeg", "jpg", "png") or not info.get("image") or info.get("smask"):
+            return None
+        return info["image"], ("jpg" if ext in ("jpeg", "jpg") else "png")
+    except Exception as e:
+        logger.warning(f"[Passthrough] page {page_num}: cannot take the original picture ({e})")
+        return None
+
+
+def write_result_zip(zip_path: str, pdf_path: str, total_pages: int, temp_paths: dict, passthrough=(), extras=()) -> None:
+    """Image archive of a task: rendered pages, and for pages passed through unchanged their
+    original picture (rasterised when the page is not a single picture)."""
+    passthrough = set(passthrough)
+    doc = fitz.open(pdf_path) if passthrough else None
+    try:
+        with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zip_f:
+            for page_num in range(1, total_pages + 1):
+                if page_num in temp_paths and os.path.exists(temp_paths[page_num]):
+                    zip_f.write(temp_paths[page_num], f"page_{page_num:03d}.jpg")
+                elif page_num in passthrough:
+                    original = original_page_image(doc, page_num)
+                    if original:
+                        zip_f.writestr(zipfile.ZipInfo(f"page_{page_num:03d}.{original[1]}", time.localtime()[:6]),
+                                       original[0], zipfile.ZIP_STORED)       # already compressed
+                    else:
+                        img, _scale = PDFLayoutRenderer._rasterize(doc[page_num - 1])
+                        buf = io.BytesIO()
+                        img.save(buf, format="JPEG", quality=80, optimize=True)
+                        zip_f.writestr(f"page_{page_num:03d}.jpg", buf.getvalue())
+            for extra in extras:
+                if extra and os.path.exists(extra):
+                    zip_f.write(extra, os.path.basename(extra))
+    finally:
+        if doc is not None:
+            doc.close()
+
+
 def store_last_result(task_id: str, pages: dict, data: dict) -> None:
     """Copy the rendered pages into their own folder (the render temp dir is deleted at task end)
     and replace the previous result."""
@@ -685,6 +747,7 @@ async def translation_worker():
                 )
             
             temp_paths = {}
+            passthrough_pages = set()    # pages with nothing to draw: the original page is kept
             batch_count = 0
 
             # ── 3-Stage Asynchronous Overlapped Pipeline ──
@@ -816,6 +879,13 @@ async def translation_worker():
             async def render_page(page):
                 nonlocal rendered_count
                 p_num = page["page_num"]
+                if PASSTHROUGH_PAGES and not page_has_translation(page, translated_text_map):
+                    passthrough_pages.add(p_num)
+                    async with progress_lock:
+                        rendered_count += 1
+                        update_progress()
+                    _mark("render_done")
+                    return
                 src_page = src_doc[p_num - 1]
                 await start_lama_preload()  # no-op once loaded
 
@@ -1091,7 +1161,8 @@ async def translation_worker():
             
             if base_result:   # pages that were not re-rendered keep their earlier result
                 for bp, bpath in base_result["pages"].items():
-                    if bp not in temp_paths and os.path.exists(bpath):
+                    # (a page that now has nothing to draw must not fall back to its old rendering)
+                    if bp not in temp_paths and bp not in passthrough_pages and os.path.exists(bpath):
                         temp_paths[bp] = bpath
             out_doc = fitz.open()
             for page_num in range(1, actual_total_pages + 1):
@@ -1167,18 +1238,11 @@ async def translation_worker():
             out_zip_filename = f"translated_{uuid.uuid4().hex[:8]}_{base_filename_no_ext}.zip"
             output_zip_path = os.path.join(STATIC_DIR, out_zip_filename)
             
-            def write_zip():
-                with zipfile.ZipFile(output_zip_path, 'w', zipfile.ZIP_DEFLATED) as zip_f:
-                    for page_num in range(1, actual_total_pages + 1):
-                        if page_num in temp_paths and os.path.exists(temp_paths[page_num]):
-                            arcname = f"page_{page_num:03d}.jpg"
-                            zip_f.write(temp_paths[page_num], arcname)
-                    if xlsx_path and os.path.exists(xlsx_path):
-                        zip_f.write(xlsx_path, os.path.basename(xlsx_path))
-                    if os.path.exists(output_json_path):
-                        zip_f.write(output_json_path, os.path.basename(output_json_path))
-                            
-            await asyncio.to_thread(write_zip)
+            if passthrough_pages:
+                logger.info(f"[Pipeline] {len(passthrough_pages)} page(s) without text kept as the original page: "
+                            f"{sorted(passthrough_pages)[:20]}")
+            await asyncio.to_thread(write_result_zip, output_zip_path, pdf_path, actual_total_pages, temp_paths,
+                                    passthrough_pages - set(temp_paths), [xlsx_path, output_json_path])
             
             download_url = f"/api/v1/download/{out_filename}"
             download_zip_url = f"/api/v1/download/{out_zip_filename}"

@@ -53,6 +53,7 @@
 - test_manga_gpu_fallback.py — MangaOCR GPU 失敗改 CPU
 - test_gpu_budget.py — 4GB 卡上 LLM 旁邊的 GPU 分配
 - test_pipeline_speed.py — stream 模式選擇、LaMa 讓出 CPU、下載檔刪除重試
+- test_passthrough.py — 沒有譯文的頁：判斷、取原圖 (只限單張滿版圖片的頁)、ZIP 每頁都有
 - test_cpu_budget.py — CPU 分配不超過 CPU 數、可關閉、明確設定優先、llama-server 優先權
 - test_tune_api.py — 調參介面只限本機、設定生效並重新載入模型、任務進行中拒絕
 - test_ocr_crop_scale.py — OCR 小圖是 2 倍解析度、框座標不變、框編輯器重新辨識也一樣

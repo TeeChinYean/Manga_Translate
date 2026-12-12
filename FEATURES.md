@@ -542,3 +542,11 @@
 - 涉及檔案：`core/cpu_budget.py`（新增）、`core/extractor.py`、`core/manga_ocr_onnx.py`、`core/renderer.py`、`core/hardware.py`、`core/llama_local.py`、`main.py`、`test/test_cpu_budget.py`
 - 實測（Linux VM，4 個邏輯 CPU，擷取 15 頁 + 重繪 10 頁同時跑）：舊預設 41.0 s；只算實體核心 (2+1 執行緒) 48.6 s；現在的分配 (3+1) 39.9 s。VM 上本來就沒有互搶的損失，所以只是持平。
 - 狀態：Done，**Windows 上的效果還沒量**（昨晚單次測量的雜訊有 ±20 秒，要每組重複幾次才能下結論）
+
+### [Pipeline] 沒有譯文要畫的頁保留原頁（2026-12-12）
+- 說明：某一頁沒有偵測到文字、或沒有任何譯文時，以前仍然會把整頁轉成 1600px 的圖、建遮罩、再存成 JPEG（畫質 80）放進輸出。現在這種頁完全不進重繪：輸出 PDF 直接放原頁（原圖一個位元組都不變），圖片 ZIP 放頁面本身的原圖；頁面不是「單張滿版 JPEG / PNG」時（有數位文字、多張圖、圖沒蓋滿）才轉成圖片。`PASSTHROUGH_PAGES=0` 關閉。
+- 涉及檔案：`main.py`（`page_has_translation`、`original_page_image`、`write_result_zip`、`render_page`）、`test/test_passthrough.py`
+- 實作要點：框編輯器重繪時，如果某頁的框被刪光，不會退回舊的重繪結果。ZIP 裡原圖不再壓縮一次（已經是壓縮格式）。
+- 驗證：在 VM 啟動真的伺服器、不接翻譯引擎跑第5巻 1-3 頁（所以 3 頁都沒有譯文）：任務正常完成，輸出 PDF 這 3 頁的圖片位元組和原 PDF 完全相同，ZIP 裡是 3 張原圖。
+- 效果：每張這種頁省掉轉圖 + 遮罩 + 存檔（約 0.5 秒），畫質不再多損失一次；有對白的頁不受影響。
+- 狀態：Done
