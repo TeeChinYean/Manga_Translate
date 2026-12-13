@@ -81,3 +81,7 @@ uv run --with onnx python pdf_translate/optimize_models.py
 ```
 
 MangaOCR 速度 / 準確度 bench：在 pdf_translate/ 執行 `uv run python ../test/bench_manga_ocr.py`
+
+## 裝置量測 (CPU 對內顯)
+
+雙擊 `bench_devices.bat` (或 `python test/bench_devices.py`)。先開著 `start_web_app.bat` 才會量「LLM 同時翻譯」那一段。輸入是 `pdf_translate/data/bench/` 裡的真實頁面 (不進 git)，結果在同一個資料夾的 `result.json`。加 `--all` 連 NVIDIA 那張也量 (它和 LLM 共用顯存，預設跳過)。

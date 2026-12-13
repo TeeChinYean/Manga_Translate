@@ -10,6 +10,7 @@ venv/
 
 # Caches and Temporary storage
 pdf_translate/data/cache/
+pdf_translate/data/bench/
 pdf_translate/data/uploads/*
 !pdf_translate/data/uploads/.gitkeep
 pdf_translate/data/chroma/
