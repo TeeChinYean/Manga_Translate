@@ -9,7 +9,7 @@
 | pdf_translate/optimize_models.py | 一次性產生加速版模型：偵測模型去掉沒用到的 det 輸出、長方形輸入版本 (共用權重檔)；MangaOCR 解碼器拆成 cross (每張圖算一次) + step (每個字一次)，再加上 self-attention cache 版 (cached：每步只算新的一個字)；LaMa 改成任意輸入大小 (lama_dyn.onnx)。產生後自動和原模型比對 | 被 setup_models.ps1 呼叫；輸出給 extractor、manga_ocr_onnx 使用 |
 | core/auth.py | 區網登入 (HTTP Basic，APP_PASSWORD) | 被 main.py 使用 |
 | core/pipeline.py / async_stages.py | 擷取 → 翻譯 → 重繪 的流水線；`translate_concurrency` 決定同時送幾批翻譯 (一個 LLM slot 一批) | engine, extractor, renderer, gpu_budget |
-| core/extractor.py | 偵測氣泡 + OCR；優先 ONNX MangaOCR，沒偵測模型時用 EasyOCR 或 RapidOCR；有加速版偵測模型時依頁面長寬選輸入大小 (`_detector_input_size`、`_rect_detector`)；MangaOCR 小圖從 2 倍解析度裁 (`OCR_CROP_SCALE`) | manga_ocr_onnx, manga_worker, hardware |
+| core/extractor.py | 偵測氣泡 + OCR；優先 ONNX MangaOCR，沒偵測模型時用 EasyOCR 或 RapidOCR；有加速版偵測模型時依頁面長寬選輸入大小 (`_detector_input_size`、`_rect_detector`)；MangaOCR 小圖從 2 倍解析度裁 (`OCR_CROP_SCALE`)；文字偵測可改跑在閒置的內顯上 (`DETECTOR_DEVICE`，失敗時回 CPU) | manga_ocr_onnx, manga_worker, hardware |
 | core/renderer.py | LaMa 消字 + 中文排版；有 lama_dyn.onnx 時小區域用小視窗 (`_lama_plan`、`_lama_inpaint_window`，最小 256)，否則固定 512；`_closed_bubble` 判斷文字是否在封閉氣泡內 (是：只擦字、保留氣泡，不走描邊字 / LaMa) | fonts, lama_worker, hardware |
 | core/local_translator.py | 本地翻譯備援 | — |
 | core/text_check.py | 譯文檢查與重譯提示 | — |

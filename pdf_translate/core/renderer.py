@@ -84,9 +84,14 @@ def set_lama_layout(parallel=None, threads=None, while_extracting=None) -> dict:
             "lama_parallel_while_extracting": LAMA_PARALLEL_WHILE_EXTRACTING}
 
 
-def set_extracting(active: bool):
-    """Tell LaMa that OCR is running at the same time (stream mode): share the CPU."""
+def set_extracting(active: bool, spare_cpu: bool = False):
+    """Tell LaMa that OCR is running at the same time (stream mode): share the CPU.
+    spare_cpu: the detector is not on the CPU (DETECTOR_DEVICE adapter), so one more LaMa run
+    fits beside the OCR (RTX 3050 laptop, 25 pages: 58.3 s with 1 run, 53.9 s with 2)."""
+    global _LAMA_SHARE_SEM
     if active:
+        runs = min(LAMA_PARALLEL, LAMA_PARALLEL_WHILE_EXTRACTING + (1 if spare_cpu else 0))
+        _LAMA_SHARE_SEM = threading.BoundedSemaphore(max(1, runs))      # no LaMa runs yet: safe to replace
         _EXTRACTING.set()
     else:
         _EXTRACTING.clear()

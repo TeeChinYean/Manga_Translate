@@ -89,6 +89,20 @@ def _probe_windows_adapter():
     return (_cached("adapters", _probe_windows_adapters) or [None])[0]
 
 
+def nvidia_lists_process(pid: int = None):
+    """True / False: nvidia-smi shows this process on the NVIDIA card; None when it cannot tell.
+    A DirectML session on the card shows up here even when the card is full and the session's
+    memory went to shared memory, where a free-memory reading does not move."""
+    try:
+        out = subprocess.run(["nvidia-smi"], capture_output=True, text=True, timeout=5)
+    except Exception:
+        return None
+    if out.returncode != 0 or "Processes" not in (out.stdout or ""):
+        return None
+    table = out.stdout.split("Processes", 1)[1]
+    return re.search(rf"(?<=\s){int(pid or os.getpid())}(?=\s)", table) is not None
+
+
 def integrated_gpu() -> str:
     """Name of the second video adapter of a laptop (integrated graphics next to an NVIDIA
     card) when onnxruntime can reach it through DirectML, else "". The NVIDIA card is full with

@@ -71,6 +71,9 @@ class AdapterChoiceTests(unittest.TestCase):
     def test_setting(self):
         low_power = (DML, {"performance_preference": "minimum_power", "device_filter": "gpu"})
         self.assertEqual(self.choice("igpu"), low_power)
+        self.assertEqual(self.choice("auto"), low_power)
+        self.assertIsNone(self.choice("auto", integrated=""), "auto without a second adapter is the CPU")
+        self.assertEqual(ex.DETECTOR_DEVICE_DEFAULT, "auto")
         self.assertEqual(self.choice("IGPU "), low_power)
         self.assertEqual(self.choice("dml:1"), (DML, {"device_id": 1}))
         self.assertIsNone(self.choice("cpu"))
@@ -85,9 +88,10 @@ class AdapterChoiceTests(unittest.TestCase):
 class AdapterSessionTests(unittest.TestCase):
     ENTRY = (DML, {"performance_preference": "minimum_power", "device_filter": "gpu"})
 
-    def open(self, session, free=(600, 600)):
+    def open(self, session, free=(600, 600), listed=(None, None)):
         ort = FakeOrt(session)
-        with mock.patch.object(gpu_budget, "free_vram_mb", side_effect=[(mb, "test") for mb in free]):
+        with mock.patch.object(gpu_budget, "free_vram_mb", side_effect=[(mb, "test") for mb in free]), \
+                mock.patch("core.hardware.nvidia_lists_process", side_effect=list(listed)):
             return ex._detector_on_adapter(ort, "model.onnx", self.ENTRY), ort
 
     def test_opened_with_directml_settings_and_warmed_up(self):
@@ -105,13 +109,58 @@ class AdapterSessionTests(unittest.TestCase):
             self.open(FakeSession(providers=["CPUExecutionProvider"]))
         with self.assertRaisesRegex(RuntimeError, "main GPU"):
             self.open(FakeSession(), free=(600, 250))
+        with self.assertRaisesRegex(RuntimeError, "nvidia-smi lists this process"):
+            self.open(FakeSession(), listed=(False, True))    # a full card: free memory does not move, the list does
+        self.open(FakeSession(), listed=(False, False))
+        self.open(FakeSession(), listed=(True, True))         # it was there before, for another reason
         self.open(FakeSession(), free=(600, 560))             # small changes are noise
         self.open(FakeSession(), free=(None, None))           # no NVIDIA card to watch
+
+
+class NvidiaListTests(unittest.TestCase):
+    TABLE = """| NVIDIA-SMI 591.44   Driver Version: 591.44   CUDA Version: 13.0 |
+|   0  NVIDIA GeForce RTX 3050 ...  WDDM  |   00000000:01:00.0 Off |   N/A |
+| N/A   55C    P0   27W /  60W |    3559MiB /   4096MiB |     41%      Default |
+| Processes:                                                                  |
+|  GPU   GI   CI        PID   Type   Process name                  GPU Memory |
+|    0   N/A  N/A     21480      C   ...Translate\\llama\\llama-server.exe  N/A      |
+|    0   N/A  N/A      4096    C+G   ...\\.venv\\Scripts\\python.exe       N/A      |
+"""
+
+    def listed(self, pid, stdout=TABLE, code=0):
+        with mock.patch.object(hardware.subprocess, "run", return_value=mock.Mock(returncode=code, stdout=stdout)):
+            return hardware.nvidia_lists_process(pid)
+
+    def test_reads_the_process_table_only(self):
+        self.assertIs(self.listed(21480), True)
+        self.assertIs(self.listed(4096), True)
+        self.assertIs(self.listed(3559), False, "a memory figure above the table is not a process")
+        self.assertIs(self.listed(2148), False, "part of another process id")
+        self.assertIsNone(self.listed(1, code=9))
+        self.assertIsNone(self.listed(1, stdout="NVIDIA-SMI has failed"))
+        with mock.patch.object(hardware.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertIsNone(hardware.nvidia_lists_process(1))
+
+
+class LamaShareTests(unittest.TestCase):
+    def test_one_more_lama_run_beside_the_ocr_when_the_detector_left_the_cpu(self):
+        from core import renderer as R
+        self.addCleanup(R.set_extracting, False)
+        with mock.patch.object(R, "LAMA_PARALLEL", 3), mock.patch.object(R, "LAMA_PARALLEL_WHILE_EXTRACTING", 1):
+            for spare, runs in ((False, 1), (True, 2)):
+                R.set_extracting(True, spare_cpu=spare)
+                self.assertEqual(R._LAMA_SHARE_SEM._value, runs)
+        with mock.patch.object(R, "LAMA_PARALLEL", 1), mock.patch.object(R, "LAMA_PARALLEL_WHILE_EXTRACTING", 1):
+            R.set_extracting(True, spare_cpu=True)
+            self.assertEqual(R._LAMA_SHARE_SEM._value, 1, "never more than LaMa runs in total")
 
 
 @unittest.skipUnless(os.path.isfile(MODEL), "detector model not downloaded")
 class FallbackTests(unittest.TestCase):
     def setUp(self):
+        on_cpu = mock.patch.dict(os.environ, {"DETECTOR_DEVICE": "cpu"})      # whatever this computer has
+        on_cpu.start()
+        self.addCleanup(on_cpu.stop)
         self.addCleanup(ex.unload_models, True)
         ex.unload_models(True)
         self.page = np.full((1100, 780, 3), 255, dtype=np.uint8)
@@ -142,7 +191,10 @@ class FallbackTests(unittest.TestCase):
         self.assertFalse(ex._DETECTOR_ADAPTER["failed"], "a reload may try the adapter again")
 
     def test_cpu_gate_is_only_taken_on_the_cpu(self):
+        self.assertFalse(ex.detector_on_adapter())
         session = ex._get_comic_detector()
+        with mock.patch.dict(ex._DETECTOR_ADAPTER, {"entry": AdapterSessionTests.ENTRY}):
+            self.assertTrue(ex.detector_on_adapter())
         with mock.patch.object(ex._cpu_budget, "model_gate", wraps=ex._cpu_budget.model_gate) as gate:
             ex._run_comic_detector(self.page, session)
             self.assertEqual(gate.call_count, 1)

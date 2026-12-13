@@ -48,10 +48,12 @@ _COMIC_DETECTOR_SESSION = None
 _DETECTOR_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "models", "onnx")
 DETECTOR_OPT = os.getenv("DETECTOR_OPT", "1") != "0"      # 0 = always the downloaded model
 DETECTOR_RECT = os.getenv("DETECTOR_RECT", "1") != "0"    # 0 = always the square 1024 input
-# DETECTOR_DEVICE: cpu | igpu | dml:<adapter index>. igpu = the idle integrated GPU of a laptop
-# whose NVIDIA card is full with the LLM (RTX 3050 + AMD Radeon integrated graphics, 2026-12-13: 0.52 s -> 0.16 s
-# per page, same boxes, LLM speed unchanged). Read each time the detector is loaded.
-DETECTOR_DEVICE_DEFAULT = "cpu"
+# DETECTOR_DEVICE: auto | cpu | igpu | dml:<adapter index>. igpu = the idle integrated GPU of a
+# laptop whose NVIDIA card is full with the LLM; auto = igpu when there is one, else cpu.
+# RTX 3050 + AMD Radeon integrated graphics, 2026-12-13: 0.52 s -> 0.16 s per page, same boxes,
+# LLM speed unchanged; 25 pages 61.2 s -> 53.9 s once LaMa gets the cores this frees.
+# Read each time the detector is loaded.
+DETECTOR_DEVICE_DEFAULT = "auto"
 DETECTOR_ADAPTER_MAX_VRAM_MB = 150     # NVIDIA memory the session may take; more = it landed on that card
 _DETECTOR_ADAPTER = {"entry": None, "failed": False}   # entry: DirectML provider the loaded detector runs on
 DETECTOR_FULL, DETECTOR_STEP, DETECTOR_MIN_SIDE = 1024, 64, 640
@@ -304,7 +306,7 @@ def _detector_adapter():
     if want.startswith("dml:") and want[4:].isdigit():
         return ("DmlExecutionProvider", {"device_id": int(want[4:])})
     from core.hardware import integrated_gpu
-    if want == "igpu" and integrated_gpu():
+    if want in ("auto", "igpu") and integrated_gpu():
         # DirectML's own choice of the low-power adapter: no guessing of adapter numbers
         return ("DmlExecutionProvider", {"performance_preference": "minimum_power", "device_filter": "gpu"})
     return None
@@ -314,10 +316,12 @@ def _detector_on_adapter(ort, path, entry):
     """Detector session on a DirectML adapter, warmed up. Raises when DirectML is not used or
     the session took memory of the NVIDIA card (that memory belongs to the LLM)."""
     from core import gpu_budget
+    from core.hardware import nvidia_lists_process
     opts = ort.SessionOptions()
     opts.enable_mem_pattern = False                       # DirectML needs both
     opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     before, _ = gpu_budget.free_vram_mb(force=True)
+    listed_before = nvidia_lists_process()
     sess = ort.InferenceSession(path, opts, providers=[entry, "CPUExecutionProvider"])
     if sess.get_providers()[:1] != ["DmlExecutionProvider"]:
         raise RuntimeError(f"DirectML not used ({sess.get_providers()})")
@@ -326,7 +330,15 @@ def _detector_on_adapter(ort, path, entry):
     after, _ = gpu_budget.free_vram_mb(force=True)
     if before is not None and after is not None and before - after >= DETECTOR_ADAPTER_MAX_VRAM_MB:
         raise RuntimeError(f"it took {before - after:.0f} MB of the main GPU")
+    if listed_before is False and nvidia_lists_process():
+        raise RuntimeError("it runs on the main GPU (nvidia-smi lists this process now)")
     return sess
+
+
+def detector_on_adapter() -> bool:
+    """Load the detector if needed; True when it runs on the DETECTOR_DEVICE adapter, so the
+    CPU cores it would use are free for the other stages."""
+    return _get_comic_detector() is not None and bool(_DETECTOR_ADAPTER["entry"])
 
 
 def _detector_leave_adapter(err) -> None:

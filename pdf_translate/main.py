@@ -1073,7 +1073,11 @@ async def translation_worker():
                         if pipeline_mode in OVERLAP_MODES:
                             await unload_ocr_models()
 
-                    set_extracting(pipeline_mode == "stream")
+                    spare_cpu = False
+                    if pipeline_mode == "stream":
+                        from core.extractor import detector_on_adapter
+                        spare_cpu = await asyncio.to_thread(detector_on_adapter)
+                    set_extracting(pipeline_mode == "stream", spare_cpu=spare_cpu)
                     await run_three_stage_pipeline(
                         extracted_pages(),
                         translate_page,

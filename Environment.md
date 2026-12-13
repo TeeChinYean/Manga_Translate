@@ -32,7 +32,7 @@
 | APP_PASSWORD | (空；區網模式自動產生) | 網頁登入密碼 |
 | LLM_EXPECTED_VRAM_MB | (自動量測) | 手動指定 LLM 完整在顯存時的用量 |
 | LLAMA_SLOTS | 有 GPU 時 2，否則 1 | llama-server 同時處理幾個請求 (`--parallel`)。2026-12-12 實測第5巻 25 頁：1 個 72.2 s → 2 個 54.9 s，顯存 3511 → 3559 MB。上下文由各 slot 平分：2 個時每個 4096 token，一批 12 句最多用到約 2200，夠用；`context_chunk_size` 調到 30 句以上才會超過（會自動對半拆開重試） |
-| DETECTOR_DEVICE | cpu | 文字偵測跑在哪裡：`cpu`、`igpu` (筆電上閒置的內顯，經 DirectML)、`dml:<編號>` (指定顯示卡)。內顯開不起來或佔到 NVIDIA 顯存時自動回到 CPU |
+| DETECTOR_DEVICE | auto | 文字偵測跑在哪裡：`auto` (NVIDIA 旁邊有內顯就用內顯，否則 CPU)、`cpu`、`igpu` (筆電上閒置的內顯，經 DirectML)、`dml:<編號>` (指定顯示卡)。內顯開不起來、執行出錯或跑到 NVIDIA 那張卡上時自動回到 CPU。2026-12-13 實測第5巻 25 頁：61.2 s → 53.9 s |
 | TRANSLATE_CONCURRENCY | 跟 LLAMA_SLOTS | stream / overlap 模式同時送幾批翻譯。每批仍照頁序開始；serial 模式不受影響 |
 | LLAMA_ARGS | (空) | 額外 llama-server 參數 |
 | PDF_LLM_MAX_CTX | 8192 | LLM 上下文 |

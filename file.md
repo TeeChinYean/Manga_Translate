@@ -23,7 +23,7 @@
 - engine.py — restart_llm, series_terms_path, read_series_terms, write_series_terms, reset_dialogue_context, _remember_lines, _context_prompt, _context_begin, _context_end, ensure_turbovec_llm_ready, llm_available, restart_llm_if_evicted, record_llm_vram, _call_turbovec_llm_raw …
 - pipeline.py — run_pipeline, cancel_task
 - async_stages.py — run_three_stage_pipeline, PipelineCancelled
-- extractor.py — _detector_adapter, _detector_on_adapter, _detector_leave_adapter, prepare_extract_devices, _detector_input_size, _rect_detector, _run_comic_detector, OCR / 偵測函式
+- extractor.py — _detector_adapter, _detector_on_adapter, _detector_leave_adapter, detector_on_adapter, prepare_extract_devices, _detector_input_size, _rect_detector, _run_comic_detector, OCR / 偵測函式
 - renderer.py — preload_lama, LaMa sessions, _lama_regions, _lama_plan, _lama_inpaint_window, _lama_inpaint_crop, _lama_run, _lama_inpaint, _closed_bubble, _outlined_text_mask, 排版
 - local_translator.py — LocalTranslator, get_local_translator
 - text_check.py — check_and_fix, find_issues …
