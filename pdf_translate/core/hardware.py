@@ -18,7 +18,7 @@ import re
 import subprocess
 import threading
 
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()     # re-entrant: one cached probe reads another (adapter list)
 _PROBED = {}          # cached results of the slow probes: {"nvidia": name|None, "windows": name|None}
 
 _FAKE_ADAPTERS = ("microsoft basic", "remote", "virtual", "parsec", "displaylink", "citrix", "vmware",
@@ -67,24 +67,37 @@ def _probe_nvidia_smi():
     return m.group(1).strip() if m else None
 
 
-def _probe_windows_adapter():
-    """Name of a real (non-virtual) video adapter when onnxruntime can use DirectML, else None."""
+def _probe_windows_adapters():
+    """Names of the real (non-virtual) video adapters when onnxruntime can use DirectML, else []."""
     if os.name != "nt":
-        return None
+        return []
     try:
         import onnxruntime as ort
         if "DmlExecutionProvider" not in ort.get_available_providers():
-            return None
+            return []
         ps = "(Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }) -join '|'"
         out = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
                              capture_output=True, text=True, timeout=8)
     except Exception:
-        return None
-    for name in (out.stdout or "").strip().split("|"):
-        name = name.strip()
-        if name and not any(f in name.lower() for f in _FAKE_ADAPTERS):
-            return name
-    return None
+        return []
+    names = [name.strip() for name in (out.stdout or "").strip().split("|")]
+    return [name for name in names if name and not any(f in name.lower() for f in _FAKE_ADAPTERS)]
+
+
+def _probe_windows_adapter():
+    """Name of a real (non-virtual) video adapter when onnxruntime can use DirectML, else None."""
+    return (_cached("adapters", _probe_windows_adapters) or [None])[0]
+
+
+def integrated_gpu() -> str:
+    """Name of the second video adapter of a laptop (integrated graphics next to an NVIDIA
+    card) when onnxruntime can reach it through DirectML, else "". The NVIDIA card is full with
+    the LLM; this one is idle and takes its memory from system RAM."""
+    if cpu_only_forced():
+        return ""
+    names = _cached("adapters", _probe_windows_adapters) or []
+    others = [n for n in names if "nvidia" not in n.lower()]
+    return others[0] if others and len(others) < len(names) else ""
 
 
 def _cached(key, fn):

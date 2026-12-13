@@ -13,6 +13,7 @@ warnings.filterwarnings("ignore", category=UserWarning)
 warnings.filterwarnings("ignore", category=FutureWarning)
 import fitz  # PyMuPDF
 import concurrent.futures
+import contextlib
 import logging
 import threading
 import cv2
@@ -47,6 +48,12 @@ _COMIC_DETECTOR_SESSION = None
 _DETECTOR_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "models", "onnx")
 DETECTOR_OPT = os.getenv("DETECTOR_OPT", "1") != "0"      # 0 = always the downloaded model
 DETECTOR_RECT = os.getenv("DETECTOR_RECT", "1") != "0"    # 0 = always the square 1024 input
+# DETECTOR_DEVICE: cpu | igpu | dml:<adapter index>. igpu = the idle integrated GPU of a laptop
+# whose NVIDIA card is full with the LLM (RTX 3050 + AMD Radeon integrated graphics, 2026-12-13: 0.52 s -> 0.16 s
+# per page, same boxes, LLM speed unchanged). Read each time the detector is loaded.
+DETECTOR_DEVICE_DEFAULT = "cpu"
+DETECTOR_ADAPTER_MAX_VRAM_MB = 150     # NVIDIA memory the session may take; more = it landed on that card
+_DETECTOR_ADAPTER = {"entry": None, "failed": False}   # entry: DirectML provider the loaded detector runs on
 DETECTOR_FULL, DETECTOR_STEP, DETECTOR_MIN_SIDE = 1024, 64, 640
 _COMIC_DETECTOR_RECT = {}       # (H, W) -> session, or None when that size is not usable
 
@@ -243,7 +250,17 @@ def _get_comic_detector():
                             providers.append(gpu_ep)
                         providers.append('CPUExecutionProvider')
                         opt_path = _detector_opt_path()
-                        if opt_path:
+                        adapter = _detector_adapter()
+                        _DETECTOR_ADAPTER["entry"] = None
+                        if adapter:
+                            try:
+                                _COMIC_DETECTOR_SESSION = _detector_on_adapter(ort, opt_path or model_path, adapter)
+                                _DETECTOR_ADAPTER["entry"] = adapter
+                                providers = [adapter[1]]
+                            except Exception as adapter_err:
+                                logger.warning(f"[ComicTextDetector] DETECTOR_DEVICE {adapter[1]} not usable "
+                                               f"({adapter_err}); using the CPU")
+                        if opt_path and _COMIC_DETECTOR_SESSION is None:
                             try:
                                 _COMIC_DETECTOR_SESSION = ort.InferenceSession(opt_path, _detector_options(ort), providers=providers)
                             except Exception as opt_err:
@@ -251,7 +268,7 @@ def _get_comic_detector():
                                                f"({opt_err}); using the downloaded model")
                         if _COMIC_DETECTOR_SESSION is None:
                             _COMIC_DETECTOR_SESSION = ort.InferenceSession(model_path, _detector_options(ort), providers=providers)
-                        if len(providers) > 1:
+                        if len(providers) > 1 and not _DETECTOR_ADAPTER["entry"]:
                             sess = _COMIC_DETECTOR_SESSION
                             _measure_gpu_cost("comic_detector", lambda: sess.run(
                                 None, {'images': np.zeros((1, 3, 1024, 1024), dtype=np.float32)}))
@@ -273,6 +290,55 @@ def _detector_options(ort):
     return ort_threads(ort_quiet_threads(ort.SessionOptions()), "DETECTOR_THREADS", cpu_budget.share("extract_threads", 0))
 
 
+def _detector_adapter():
+    """DirectML provider entry asked for by DETECTOR_DEVICE, or None (CPU / EXTRACT_DEVICE as before)."""
+    want = os.getenv("DETECTOR_DEVICE", DETECTOR_DEVICE_DEFAULT).strip().lower()
+    if want in ("", "cpu") or _DETECTOR_ADAPTER["failed"]:
+        return None
+    try:
+        import onnxruntime as ort
+        if "DmlExecutionProvider" not in ort.get_available_providers():
+            return None
+    except Exception:
+        return None
+    if want.startswith("dml:") and want[4:].isdigit():
+        return ("DmlExecutionProvider", {"device_id": int(want[4:])})
+    from core.hardware import integrated_gpu
+    if want == "igpu" and integrated_gpu():
+        # DirectML's own choice of the low-power adapter: no guessing of adapter numbers
+        return ("DmlExecutionProvider", {"performance_preference": "minimum_power", "device_filter": "gpu"})
+    return None
+
+
+def _detector_on_adapter(ort, path, entry):
+    """Detector session on a DirectML adapter, warmed up. Raises when DirectML is not used or
+    the session took memory of the NVIDIA card (that memory belongs to the LLM)."""
+    from core import gpu_budget
+    opts = ort.SessionOptions()
+    opts.enable_mem_pattern = False                       # DirectML needs both
+    opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+    before, _ = gpu_budget.free_vram_mb(force=True)
+    sess = ort.InferenceSession(path, opts, providers=[entry, "CPUExecutionProvider"])
+    if sess.get_providers()[:1] != ["DmlExecutionProvider"]:
+        raise RuntimeError(f"DirectML not used ({sess.get_providers()})")
+    th, tw = _detector_hw(sess)
+    sess.run(None, {"images": np.zeros((1, 3, th, tw), dtype=np.float32)})
+    after, _ = gpu_budget.free_vram_mb(force=True)
+    if before is not None and after is not None and before - after >= DETECTOR_ADAPTER_MAX_VRAM_MB:
+        raise RuntimeError(f"it took {before - after:.0f} MB of the main GPU")
+    return sess
+
+
+def _detector_leave_adapter(err) -> None:
+    """The adapter failed: the detector runs on the CPU until the models are reloaded."""
+    global _COMIC_DETECTOR_SESSION
+    logger.warning(f"[ComicTextDetector] adapter failed ({err}); the detector moves to the CPU")
+    with _COMIC_DETECTOR_LOCK:
+        _DETECTOR_ADAPTER.update(entry=None, failed=True)
+        _COMIC_DETECTOR_SESSION = None
+        _COMIC_DETECTOR_RECT.clear()
+
+
 def _detector_opt_path():
     """comic-text-detector.opt.onnx (+ its weight file) from optimize_models.py, or None."""
     opt = os.path.join(_DETECTOR_DIR, "comic-text-detector.opt.onnx")
@@ -292,11 +358,13 @@ def _detector_input_size(h: int, w: int) -> tuple:
 
 def _rect_detector(h: int, w: int, default):
     """Session for a rectangular input that fits the page (optimize_models.py), else `default`.
-    CPU only: on a GPU the square model is fast already and a second session costs VRAM."""
+    CPU and DETECTOR_DEVICE adapter only: on the main GPU the square model is fast already and
+    a second session costs VRAM."""
     if not (DETECTOR_OPT and DETECTOR_RECT) or default is None:
         return default
+    adapter = _DETECTOR_ADAPTER["entry"]
     try:
-        if default.get_providers()[:1] != ["CPUExecutionProvider"]:
+        if not adapter and default.get_providers()[:1] != ["CPUExecutionProvider"]:
             return default
     except Exception:
         return default
@@ -311,7 +379,8 @@ def _rect_detector(h: int, w: int, default):
                 if os.path.isfile(path) and _detector_opt_path():
                     try:
                         import onnxruntime as ort
-                        sess = ort.InferenceSession(path, _detector_options(ort), providers=["CPUExecutionProvider"])
+                        sess = _detector_on_adapter(ort, path, adapter) if adapter else \
+                            ort.InferenceSession(path, _detector_options(ort), providers=["CPUExecutionProvider"])
                         logger.info(f"[ComicTextDetector] {size[0]}x{size[1]} input for this page shape")
                     except Exception as e:
                         logger.warning(f"[ComicTextDetector] {os.path.basename(path)} not usable ({e}); square input is used")
@@ -341,14 +410,25 @@ def _detect_with_comic_detector(img_rgb: np.ndarray, session, out_seg=None) -> l
     session = _rect_detector(h, w, default)
     try:
         return _run_comic_detector(img_rgb, session, out_seg)
-    except Exception as rect_err:
-        if session is default:
-            raise
-        logger.warning(f"[ComicTextDetector] rectangular input failed ({rect_err}); square input is used")
-        _COMIC_DETECTOR_RECT[_detector_hw(session)] = None
+    except Exception as err:
         if out_seg is not None:
             out_seg.clear()
-        return _run_comic_detector(img_rgb, default, out_seg)
+        if session is not default:
+            logger.warning(f"[ComicTextDetector] rectangular input failed ({err}); square input is used")
+            _COMIC_DETECTOR_RECT[_detector_hw(session)] = None
+            try:
+                return _run_comic_detector(img_rgb, default, out_seg)
+            except Exception as square_err:
+                err = square_err
+                if out_seg is not None:
+                    out_seg.clear()
+        if not _DETECTOR_ADAPTER["entry"]:
+            raise err
+        _detector_leave_adapter(err)
+        on_cpu = _get_comic_detector()
+        if on_cpu is None:
+            raise err
+        return _detect_with_comic_detector(img_rgb, on_cpu, out_seg)
 
 
 def _run_comic_detector(img_rgb: np.ndarray, session, out_seg=None) -> list:
@@ -365,7 +445,9 @@ def _run_comic_detector(img_rgb: np.ndarray, session, out_seg=None) -> list:
 
     inp = (canvas.astype(np.float32) / 255.0).transpose((2, 0, 1))[None, ...]
 
-    with _COMIC_DETECTOR_LOCK, _cpu_budget.model_gate():
+    # one run at a time (DirectML needs that too). On the adapter the detector does not use the
+    # CPU cores, so it does not wait for the OCR that holds the model gate.
+    with _COMIC_DETECTOR_LOCK, (contextlib.nullcontext() if _DETECTOR_ADAPTER["entry"] else _cpu_budget.model_gate()):
         outs = session.run(None, {'images': inp})
     blk, seg = outs[0], outs[1]          # a third output ('det') exists only in the downloaded model
 
@@ -986,6 +1068,7 @@ def unload_models(force: bool = False):
         with _COMIC_DETECTOR_LOCK:
             _COMIC_DETECTOR_SESSION = None
             _COMIC_DETECTOR_RECT.clear()
+            _DETECTOR_ADAPTER.update(entry=None, failed=False)    # the next load may try the adapter again
     if "paddle_ocr" in which:
         with _PADDLE_OCR_LOCK:
             _PADDLE_OCR_INSTANCE = None

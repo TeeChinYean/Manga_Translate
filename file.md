@@ -23,7 +23,7 @@
 - engine.py — restart_llm, series_terms_path, read_series_terms, write_series_terms, reset_dialogue_context, _remember_lines, _context_prompt, _context_begin, _context_end, ensure_turbovec_llm_ready, llm_available, restart_llm_if_evicted, record_llm_vram, _call_turbovec_llm_raw …
 - pipeline.py — run_pipeline, cancel_task
 - async_stages.py — run_three_stage_pipeline, PipelineCancelled
-- extractor.py — prepare_extract_devices, _detector_input_size, _rect_detector, _run_comic_detector, OCR / 偵測函式
+- extractor.py — _detector_adapter, _detector_on_adapter, _detector_leave_adapter, prepare_extract_devices, _detector_input_size, _rect_detector, _run_comic_detector, OCR / 偵測函式
 - renderer.py — preload_lama, LaMa sessions, _lama_regions, _lama_plan, _lama_inpaint_window, _lama_inpaint_crop, _lama_run, _lama_inpaint, _closed_bubble, _outlined_text_mask, 排版
 - local_translator.py — LocalTranslator, get_local_translator
 - text_check.py — check_and_fix, find_issues …
@@ -62,6 +62,7 @@
 - test_lama_window.py — LaMa 視窗大小 (最小 / 長方形 / 縮小 / 不超出頁面)、只改遮罩內像素、固定模型仍用 512、優化器 (需 onnx)
 - test_terms_api.py — 術語檔讀寫、無效詞條、同系列共用、/api/v1/terms
 - bench_devices.py — 量測腳本 (不是單元測試)：同一個模型在 CPU 和每張 DirectML 顯示卡上的速度與輸出差異，LLM 同時翻譯時再量一次；由根目錄的 `bench_devices.bat` 執行，結果寫到 `pdf_translate/data/bench/result.json`
+- test_detector_device.py — DETECTOR_DEVICE：只在 NVIDIA 旁邊有第二張卡時用內顯、開不起來 / 執行失敗 / 佔到 NVIDIA 顯存時回 CPU、內顯上不等 OCR 的 CPU 閘
 - test_translate_concurrency.py — 同時幾批翻譯：不超過上限、照頁序開始、失敗會停；前一批沒翻完時附原文；設定跟 LLAMA_SLOTS
 - test_dialogue_context.py — 下一批翻譯帶上前幾句、關閉 / 換任務 / 重譯時不帶
 - test_model_opt.py — 加速版模型：偵測輸入大小 / 座標換算 / 失敗退回、MangaOCR 拆開 / 帶 cache 的解碼器結果相同、ORT 不空轉、優化器 (需 onnx)

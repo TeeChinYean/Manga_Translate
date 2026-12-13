@@ -585,3 +585,18 @@
   - 語言檢查要求重譯的句數：1 個 slot 每次 1-4 句，2 個 slot 每次 4-6 句。樣本太少看不出是不是真的變多，先記下來。
   - 譯文只抽看了一段（第 12-16 頁），沒有逐句和 1 個 slot 的結果比對。
 - 狀態：Done。預設改成有 GPU 時 2 個 slot（`llm_slots()`），CPU 模式維持 1。
+
+### [Extract] 文字偵測可以跑在內顯上（2026-12-13）
+- 說明：筆電的 NVIDIA 顯存被 LLM 佔滿，但 AMD 內顯一直閒著，而且它用的是系統記憶體。`DETECTOR_DEVICE=igpu` 時偵測模型經 DirectML 跑在內顯上（由 DirectML 自己挑省電的那張卡，不猜編號）；偵測不再佔 CPU 核心，也就不用等 OCR 讓出來。
+- 安全措施：只在 NVIDIA 旁邊另有一張真的顯示卡時才啟用；載入後如果 NVIDIA 的可用顯存少了 150 MB 以上（代表跑到 LLM 那張卡上了）、DirectML 沒有生效、或執行中出錯，都自動回到 CPU。
+- 涉及檔案：`core/extractor.py`（`_detector_adapter`、`_detector_on_adapter`、`_detector_leave_adapter`、`_rect_detector`、`_run_comic_detector`）、`core/hardware.py`（`integrated_gpu`）、`main.py`（調參介面可改 `DETECTOR_DEVICE`）、`test/test_detector_device.py`、`test/bench_devices.py`、`bench_devices.bat`
+- 單獨量測（Windows，RTX 3050 + AMD Radeon 內顯，`bench_devices.bat`，第5巻真實頁面）：
+  | 模型 | CPU | 內顯 | 輸出 |
+  |---|---|---|---|
+  | 文字偵測 1024x768 | 0.523 s | 0.157 s（3.3 倍） | 338,688 個值只有 1 個落在門檻另一邊 |
+  | MangaOCR，只有編碼器放內顯 | 111.6 ms / 框 | 106.3-123.0 ms / 框 | 32 句有 28-29 句相同 |
+  | MangaOCR，整個放內顯 | 111.6 ms / 框 | 267.1 ms / 框 | 32 句有 29 句相同 |
+  | LaMa 512 / 256 | 3.0 s / 1.2 s | 跑不起來 | DirectML 在 FFT 的 MatMul 回報參數錯誤 |
+- LLM 同時翻譯時：LLM 單獨 96.8 token/s；CPU 偵測同時跑 91.1；內顯偵測同時跑 101.6，偵測仍是 0.160 s。內顯不會拖慢 LLM。
+- 不做的部分：OCR 放內顯沒有變快（int8 的 CPU 版本已經夠快），而且量測腳本在「LLM 同時跑 + 內顯 OCR 編碼器」那一步直接當掉，沒有錯誤訊息。LaMa 在 DirectML 上不能跑，除非改模型裡 FFT 的寫法。
+- 狀態：功能完成，預設仍是 `cpu`。整條流程的效果還沒量。
