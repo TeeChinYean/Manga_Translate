@@ -43,7 +43,7 @@ foreach ($f in "encoder_model_int8.onnx", "decoder_model_int8.onnx") {
 Write-Host "[+] Faster copies of the detector and the MangaOCR decoder (optional, same results)" -ForegroundColor Yellow
 try {
     Push-Location $Root
-    & uv run --with onnx python (Join-Path "pdf_translate" "optimize_models.py")
+    & uv run --with onnx --with onnxconverter-common python (Join-Path "pdf_translate" "optimize_models.py")
     if ($LASTEXITCODE -ne 0) { throw "exit code $LASTEXITCODE" }
 }
 catch { Write-Host "  skip  optimize_models.py ($($_.Exception.Message)) - the downloaded models are used" -ForegroundColor DarkYellow }

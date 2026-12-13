@@ -2,7 +2,8 @@
 # -*- coding: utf-8 -*-
 """One-time model optimizer (needs the `onnx` package only here, not at run time).
 
-    uv run --with onnx python pdf_translate/optimize_models.py      (setup_models.ps1 runs it)
+    uv run --with onnx --with onnxconverter-common python pdf_translate/optimize_models.py
+    (setup_models.ps1 runs it; without onnxconverter-common only the half-precision copy is skipped)
 
 Writes faster copies next to the downloaded models; the app uses them when they exist and
 keeps working without them. Nothing is retrained or quantized: outputs stay the same.
@@ -22,6 +23,10 @@ MangaOCR (data/models/manga-ocr-onnx/):
                                         (the original decoder recomputed them every token)
   decoder_cached[_int8].onnx            the same step with a self-attention cache: it reads one
                                         new token per call, not the whole line again
+  encoder_model_fp16.onnx               half-precision copy of the encoder for a DirectML adapter
+                                        (core.offload). Only written on a computer that has such
+                                        an adapter (or with --all); the adapter child process
+                                        uses it only if its output matches the full model there.
 
 Measured on 4 CPU cores (2026-12-11): detector 1.14 s -> 0.89 s (pruned) -> ~0.66 s (1024x768);
 MangaOCR decoder ~45% less time per line (split), ~3x fewer ms per step with the cache;
@@ -425,8 +430,68 @@ def optimize_manga_decoder(model_dir: str = MOCR_DIR, force: bool = False, log=p
     return ok
 
 
+ENC_SRC = "encoder_model.onnx"
+ENC_FP16 = "encoder_model_fp16.onnx"
+
+
+def half_precision_copy(model):
+    """The model with float16 weights and float32 inputs / outputs. Needs onnxconverter-common."""
+    from onnxconverter_common import float16
+    return float16.convert_float_to_float16(model, keep_io_types=True, disable_shape_infer=True)
+
+
+def _adapter_wanted() -> bool:
+    try:
+        sys.path.insert(0, BASE)
+        from core import offload
+        return bool(offload.encoder_device())
+    except Exception:
+        return False
+
+
+def optimize_manga_encoder(model_dir: str = MOCR_DIR, force: bool = False, log=print, wanted=None) -> bool:
+    import onnx
+    src, dst = os.path.join(model_dir, ENC_SRC), os.path.join(model_dir, ENC_FP16)
+    if not os.path.isfile(src):
+        log(f"  skip  {ENC_SRC} not found")
+        return False
+    if _fresh(dst, src) and not force:
+        log(f"  ok    {ENC_FP16}")
+        return True
+    if not (_adapter_wanted() if wanted is None else wanted):
+        log(f"  skip  {ENC_FP16}: no second (integrated) GPU for it here")
+        return False
+    try:
+        half = half_precision_copy(onnx.load(src))
+    except ImportError:
+        log(f"  skip  {ENC_FP16}: add  --with onnxconverter-common  to the uv command")
+        return False
+    try:
+        onnx.save_model(half, dst + ".part")
+        del half
+        x = np.random.default_rng(0).standard_normal((2, 3, 224, 224)).astype(np.float32)
+        ref = _session(src).run(None, {"pixel_values": x})[0]
+        try:
+            got = _session(dst + ".part").run(None, {"pixel_values": x})[0]
+        except Exception:
+            got = None                      # this onnxruntime has no half-precision kernels on the CPU
+        if got is not None:
+            a, b = ref.ravel().astype(np.float64), got.ravel().astype(np.float64)
+            if not np.isfinite(b).all() or float(a @ b) / float(np.linalg.norm(a) * np.linalg.norm(b)) < 0.999:
+                raise RuntimeError("output differs from the full-precision encoder")
+        _replace(dst + ".part", dst)
+        log(f"  made  {ENC_FP16} ({'same output' if got is not None else 'not checked here: the adapter checks it'})")
+        return True
+    except Exception as e:
+        if os.path.exists(dst + ".part"):
+            os.remove(dst + ".part")
+        log(f"  skip  {ENC_FP16}: {e}")
+        return False
+
+
 def main(argv=None) -> int:
-    force = "--force" in (argv or sys.argv[1:])
+    args = argv or sys.argv[1:]
+    force = "--force" in args
     try:
         import onnx  # noqa: F401
     except ImportError:
@@ -438,6 +503,8 @@ def main(argv=None) -> int:
     optimize_lama(force=force)
     print("[optimize] MangaOCR decoder")
     optimize_manga_decoder(force=force)
+    print("[optimize] MangaOCR encoder (half precision, for the integrated GPU)")
+    optimize_manga_encoder(force=force, wanted=True if "--all" in args else None)
     return 0
 
 

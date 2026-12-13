@@ -19,7 +19,9 @@
 **pdf_translate/core/**
 - llama_local.py — find_llama_server, find_model, gguf_nextn_layers, mtp_wanted, kv_args, llm_slots, build_cmd, config_key, launch, note_stop
 - auth.py — password, check_header, install
-- manga_ocr_onnx.py — MangaOcrOnnx (batch, __call__, _memory, _take, _take_carried), _carried_kind, post_process, available
+- manga_ocr_onnx.py — MangaOcrOnnx (batch, __call__, close, _encode_cpu, _memory, _take, _take_carried), _carried_kind, post_process, available
+- offload.py — AdapterWorker (request, alive, close), EncoderOffload (encode, status, close), cosine_rows, encoder_device, manga_encoder
+- adapter_worker.py — 子行程入口 main；provider, open_session, load, run_chunks, cosine, handle
 - engine.py — restart_llm, series_terms_path, read_series_terms, write_series_terms, reset_dialogue_context, _remember_lines, _context_prompt, _context_begin, _context_end, ensure_turbovec_llm_ready, llm_available, restart_llm_if_evicted, record_llm_vram, _call_turbovec_llm_raw …
 - pipeline.py — run_pipeline, cancel_task
 - async_stages.py — run_three_stage_pipeline, PipelineCancelled
@@ -62,6 +64,7 @@
 - test_lama_window.py — LaMa 視窗大小 (最小 / 長方形 / 縮小 / 不超出頁面)、只改遮罩內像素、固定模型仍用 512、優化器 (需 onnx)
 - test_terms_api.py — 術語檔讀寫、無效詞條、同系列共用、/api/v1/terms
 - bench_devices.py — 量測腳本 (不是單元測試)：同一個模型在 CPU 和每張 DirectML 顯示卡上的速度與輸出差異，LLM 同時翻譯時再量一次；由根目錄的 `bench_devices.bat` 執行，結果寫到 `pdf_translate/data/bench/result.json`
+- test_offload.py — 內顯分擔：先比對再切換、不比 CPU 快 / 輸出不同 / 中途失敗 / 變慢都回 CPU、比對不拖住工作；真的子行程 (CPU provider)：載入、分批、錯誤、逾時被終止、行程死掉；真編碼器在子行程時辨識結果相同
 - test_extract_order.py — 串流擷取照頁序交出每一頁 (1 個或多個 worker)、失敗頁不打亂順序、後面的頁不拖住前面的頁、取消後不再開始新的頁
 - test_detector_device.py — DETECTOR_DEVICE：只在 NVIDIA 旁邊有第二張卡時用內顯、開不起來 / 執行失敗 / 佔到 NVIDIA 顯存時回 CPU、內顯上不等 OCR 的 CPU 閘
 - test_translate_concurrency.py — 同時幾批翻譯：不超過上限、照頁序開始、失敗會停；前一批沒翻完時附原文；設定跟 LLAMA_SLOTS

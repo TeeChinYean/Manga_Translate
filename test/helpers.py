@@ -7,6 +7,9 @@ REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 sys.path.insert(0, os.path.join(REPO, "pdf_translate"))
 # tests that import main.py must not write into the real data/app.log
 os.environ.setdefault("APP_LOG", os.path.join(tempfile.gettempdir(), "manga_translate_test_app.log"))
+# the same result on every computer: no model moves to an integrated GPU unless a test asks for it
+os.environ.setdefault("DETECTOR_DEVICE", "cpu")
+os.environ.setdefault("OCR_ENCODER_DEVICE", "cpu")
 
 
 def fake_repo(files):

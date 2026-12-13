@@ -16,6 +16,7 @@
 | comic-text-detector.onnx | manga-image-translator beta-0.3 | pdf_translate/data/models/onnx/ |
 | lama_fp32.onnx | Carve/LaMa-ONNX | pdf_translate/data/models/onnx/ |
 | MangaOCR ONNX | mayocream/manga-ocr-onnx | pdf_translate/data/models/manga-ocr-onnx/ |
+| onnxconverter-common | 最新 (只在 `uv run --with onnxconverter-common` 時暫時安裝) | 只給 optimize_models.py 產生 `encoder_model_fp16.onnx` (給內顯用的半精度編碼器)；沒有它只是跳過這一個檔 |
 | onnx | 最新 (只在 `uv run --with onnx` 時暫時安裝) | 只給 pdf_translate/optimize_models.py 用；執行網頁不需要 |
 | 加速版模型 | optimize_models.py 產生 (~580 MB) | comic-text-detector.opt*.onnx / .opt.data、decoder_cross*.onnx、decoder_step*.onnx、decoder_cached*.onnx、lama_dyn.onnx |
 | MTP 模型 (可選) | prithivMLmods/Qwen3.5-4B-MTP-GGUF Q4_K_M | setup_llama.ps1 -Mtp |
@@ -32,6 +33,7 @@
 | APP_PASSWORD | (空；區網模式自動產生) | 網頁登入密碼 |
 | LLM_EXPECTED_VRAM_MB | (自動量測) | 手動指定 LLM 完整在顯存時的用量 |
 | LLAMA_SLOTS | 有 GPU 時 2，否則 1 | llama-server 同時處理幾個請求 (`--parallel`)。2026-12-12 實測第5巻 25 頁：1 個 72.2 s → 2 個 54.9 s，顯存 3511 → 3559 MB。上下文由各 slot 平分：2 個時每個 4096 token，一批 12 句最多用到約 2200，夠用；`context_chunk_size` 調到 30 句以上才會超過（會自動對半拆開重試） |
+| OCR_ENCODER_DEVICE | auto | MangaOCR 編碼器跑在哪裡：`auto` (NVIDIA 旁邊有內顯才試)、`cpu`、`igpu`、`dml:<編號>`。模型放在子行程 (`core/adapter_worker.py`，記錄在 `pdf_translate/data/adapter_worker.log`)；先和 CPU 並排比對，比 CPU 快一成以上才切換，之後任何失敗都回 CPU |
 | DETECTOR_DEVICE | auto | 文字偵測跑在哪裡：`auto` (NVIDIA 旁邊有內顯就用內顯，否則 CPU)、`cpu`、`igpu` (筆電上閒置的內顯，經 DirectML)、`dml:<編號>` (指定顯示卡)。內顯開不起來、執行出錯或跑到 NVIDIA 那張卡上時自動回到 CPU。2026-12-13 實測第5巻 25 頁：61.2 s → 53.9 s |
 | TRANSLATE_CONCURRENCY | 跟 LLAMA_SLOTS | stream / overlap 模式同時送幾批翻譯。每批仍照頁序開始；serial 模式不受影響 |
 | LLAMA_ARGS | (空) | 額外 llama-server 參數 |
@@ -78,7 +80,7 @@ uv run --with onnx python -m unittest discover -s test
 
 產生加速版模型 (setup_models.ps1 會自動執行；模型更新後再跑一次)：
 ```
-uv run --with onnx python pdf_translate/optimize_models.py
+uv run --with onnx --with onnxconverter-common python pdf_translate/optimize_models.py
 ```
 
 MangaOCR 速度 / 準確度 bench：在 pdf_translate/ 執行 `uv run python ../test/bench_manga_ocr.py`

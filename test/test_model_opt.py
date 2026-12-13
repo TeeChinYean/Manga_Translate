@@ -6,6 +6,7 @@ import shutil
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -339,6 +340,45 @@ class OptimizerTests(unittest.TestCase):
         self.assertEqual([o.name for o in m.graph.output], ["keep"])
         with self.assertRaises(ValueError):
             om.prune_outputs(self._tiny(), ["nope"])
+
+    def test_half_precision_encoder_copy_only_where_it_can_be_used(self):
+        import optimize_models as om
+        lines = []
+        with tempfile.TemporaryDirectory() as d:
+            self.assertFalse(om.optimize_manga_encoder(d, log=lines.append, wanted=True))
+            self.assertIn("not found", lines[-1])
+            open(os.path.join(d, om.ENC_SRC), "wb").close()
+            self.assertFalse(om.optimize_manga_encoder(d, log=lines.append, wanted=False))
+            self.assertIn("no second", lines[-1])
+            with mock.patch.object(om, "half_precision_copy", side_effect=ImportError("onnxconverter_common")), \
+                    mock.patch("onnx.load", return_value=None):
+                self.assertFalse(om.optimize_manga_encoder(d, log=lines.append, wanted=True))
+            self.assertIn("onnxconverter-common", lines[-1])
+            self.assertEqual(os.listdir(d), [om.ENC_SRC], "nothing half-written is left behind")
+
+    def test_half_precision_copy_keeps_float32_inputs_and_the_output(self):
+        import optimize_models as om
+        try:
+            import onnxconverter_common  # noqa: F401
+        except ImportError:
+            self.skipTest("onnxconverter-common not installed (uv run --with onnxconverter-common ...)")
+        import onnxruntime as ort
+        from onnx import helper, numpy_helper, TensorProto
+        w = numpy_helper.from_array(np.random.default_rng(0).standard_normal((4, 3)).astype(np.float32), "w")
+        g = helper.make_graph([helper.make_node("MatMul", ["x", "w"], ["y"])], "g",
+                              [helper.make_tensor_value_info("x", TensorProto.FLOAT, ["n", 4])],
+                              [helper.make_tensor_value_info("y", TensorProto.FLOAT, ["n", 3])], [w])
+        model = helper.make_model(g, opset_imports=[helper.make_opsetid("", 13)])
+        model.ir_version = 8
+        half = om.half_precision_copy(model)
+        self.assertEqual(half.graph.initializer[0].data_type, TensorProto.FLOAT16)
+        self.assertEqual(half.graph.input[0].type.tensor_type.elem_type, TensorProto.FLOAT)
+        x = np.random.default_rng(1).standard_normal((2, 4)).astype(np.float32)
+        try:
+            got = ort.InferenceSession(half.SerializeToString(), providers=["CPUExecutionProvider"]).run(None, {"x": x})[0]
+        except Exception as e:
+            self.skipTest(f"this onnxruntime cannot run half precision on the CPU ({e})")
+        self.assertTrue(np.allclose(got, x @ numpy_helper.to_array(w), atol=1e-2))
 
     @unittest.skipUnless(os.path.isfile(DET_SRC), "comic-text-detector.onnx not downloaded")
     def test_detector_copies_match_the_download(self):

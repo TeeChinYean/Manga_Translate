@@ -335,6 +335,12 @@ def _detector_on_adapter(ort, path, entry):
     return sess
 
 
+def ocr_encoder_status() -> dict:
+    """Where the MangaOCR encoder runs right now (core.offload), for the log and the tuning page."""
+    status = getattr(getattr(_MANGA_OCR_INSTANCE, "offload", None), "status", None)
+    return status() if status is not None else {"state": "cpu"}
+
+
 def detector_on_adapter() -> bool:
     """Load the detector if needed; True when it runs on the DETECTOR_DEVICE adapter, so the
     CPU cores it would use are free for the other stages."""
@@ -1075,7 +1081,10 @@ def unload_models(force: bool = False):
     stop_manga_gpu_worker()   # always: the GPU child must be gone before translation (B30)
     if "manga_ocr" in which:
         with _MANGA_OCR_LOCK:
+            close = getattr(_MANGA_OCR_INSTANCE, "close", None)
             _MANGA_OCR_INSTANCE = None
+        if close is not None:
+            close()                 # ends the adapter child process (core.offload)
     if "comic_detector" in which:
         with _COMIC_DETECTOR_LOCK:
             _COMIC_DETECTOR_SESSION = None

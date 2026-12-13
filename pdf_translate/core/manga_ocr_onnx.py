@@ -91,6 +91,7 @@ class MangaOcrOnnx:
     carried, kinds = (), ()      # tensors handed from cross to step, and how each follows the batch
     past_names, past_shapes, step_outputs = (), (), None   # self-attention cache (decoder_cached)
     enc_batch = 1                # crops per encoder run
+    offload = None               # core.offload.EncoderOffload: the encoder on the integrated GPU
 
     def __init__(self, model_dir: str = MODEL_DIR, providers=None):
         import onnxruntime as ort
@@ -135,6 +136,28 @@ class MangaOcrOnnx:
         self.no_repeat = int(gen.get("no_repeat_ngram_size", 3))
         self.length_penalty = float(gen.get("length_penalty", 2.0))
         self.lock = threading.Lock()
+        if on_cpu:
+            try:        # the encoder may move to the idle integrated GPU once it proved itself (core.offload)
+                from core import offload
+                self.offload = offload.manga_encoder(model_dir)
+            except Exception as e:
+                logger.warning(f"[MangaOCR] encoder stays on the CPU ({e})")
+
+    def close(self):
+        """Release what lives outside this object (the adapter child process)."""
+        offload, self.offload = self.offload, None
+        if offload is not None:
+            offload.close()
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
+
+    def _encode_cpu(self, x):
+        eb = max(1, self.enc_batch)
+        return np.concatenate([self.encoder.run(None, {"pixel_values": x[i:i + eb]})[0] for i in range(0, len(x), eb)])
 
     def _model_file(self, stem):
         int8 = os.path.join(self.model_dir, stem + "_int8.onnx")
@@ -367,9 +390,7 @@ class MangaOcrOnnx:
             return []
         x = np.stack([self.preprocess(im) for im in images]).astype(np.float32)
         with self.lock, _model_gate():
-            eb = max(1, self.enc_batch)
-            hidden = np.concatenate([self.encoder.run(None, {"pixel_values": x[i:i + eb]})[0]
-                                     for i in range(0, len(x), eb)])
+            hidden = self.offload.encode(x, self._encode_cpu) if self.offload is not None else self._encode_cpu(x)
             seqs = self._beam_search(hidden) if self.num_beams > 1 else self._greedy(hidden)
         return [self.decode_ids(seq) for seq in seqs]
 

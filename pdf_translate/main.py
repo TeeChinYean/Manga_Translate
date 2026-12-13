@@ -1125,6 +1125,13 @@ async def translation_worker():
                 await asyncio.to_thread(unload_lama)
             total_metrics["extract_breakdown"] = get_extract_stats()
             logger.info(f"[Timing] mode={pipeline_mode} pages={total_selected_pages} {stage_times}")
+            try:
+                from core.extractor import ocr_encoder_status
+                encoder = ocr_encoder_status()
+                if encoder.get("state") != "cpu":
+                    logger.info(f"[Adapter] OCR encoder after this job: {encoder}")
+            except Exception:
+                pass
 
 
             failed_pages = sorted(extractor.failed_pages)
@@ -1668,7 +1675,7 @@ def estimate_font_sizes(req: "FontSizeRequest") -> dict:
 
 # ── Speed tuning on this machine, without a restart (this computer only) ─────────────
 TUNE_ENV = ("ORT_SPIN", "DETECTOR_THREADS", "MANGA_OCR_THREADS", "MANGA_OCR_ENC_BATCH", "MANGA_OCR_KV_CACHE",
-            "MANGA_OCR_SPLIT", "DETECTOR_DEVICE")                                   # read when a model is (re)loaded
+            "MANGA_OCR_SPLIT", "DETECTOR_DEVICE", "OCR_ENCODER_DEVICE")                                   # read when a model is (re)loaded
 TUNE_LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost"}
 
 
@@ -1692,7 +1699,7 @@ def tuning_state() -> dict:
             **_r.set_lama_layout(), "lama_min_side": _r.LAMA_MIN_SIDE,
             "extract_workers": _e.EXTRACT_WORKERS, "extract_workers_serial": _e.EXTRACT_WORKERS_SERIAL,
             "render_concurrency": RENDER_CONCURRENCY, "ocr_crop_scale": _e.OCR_CROP_SCALE,
-            "llm_slots": _llm_slots(), "cpu": os.cpu_count(),
+            "llm_slots": _llm_slots(), "cpu": os.cpu_count(), "ocr_encoder": _e.ocr_encoder_status(),
             "cpu_plan": _cpu_budget.plan() if _cpu_budget.enabled() else None}
 
 
