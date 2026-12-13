@@ -1296,7 +1296,8 @@ class PDFLayoutExtractor:
 
     async def extract_layout_stream(self, page_range_list=None, source_lang="Japanese", mask_only=False):
         """
-        Extracts high-fidelity layout data page by page and yields them asynchronously as they complete.
+        Extracts high-fidelity layout data page by page and yields the pages in reading order,
+        each as soon as it and the pages before it are done.
         This allows pipelining extraction with translation.
         `mask_only`: no OCR, only the detector text mask per page (blocks=[]), for re-insert.
         """
@@ -1327,14 +1328,25 @@ class PDFLayoutExtractor:
                     except Exception as e:
                         return page_num, None, e
 
-                for coro in asyncio.as_completed([_extract(p) for p in chunk_pages]):
-                    page_num, result, err = await coro
-                    if err is not None:
-                        # Keep going, but record the page so the caller can report it (BUG.md B4)
-                        logger.error(f"Failed extracting layout of page {page_num}: {err}")
-                        self.failed_pages.append((page_num, str(err)))
-                        continue
-                    yield result
+                # Started and handed on in reading order. as_completed() started the four pages of
+                # a chunk in arbitrary order (log 2026-12-13: 2, 4, 1, 3, 6, 8, 5, 7), so the LLM
+                # got the dialogue of page 6 before page 5 and the context lines were out of order.
+                tasks = [asyncio.ensure_future(_extract(p)) for p in chunk_pages]
+                try:
+                    for task in tasks:
+                        page_num, result, err = await task
+                        if err is not None:
+                            # Keep going, but record the page so the caller can report it (BUG.md B4)
+                            logger.error(f"Failed extracting layout of page {page_num}: {err}")
+                            self.failed_pages.append((page_num, str(err)))
+                            continue
+                        yield result
+                finally:
+                    if not all(task.done() for task in tasks):
+                        # the job was cancelled: the pages still waiting for a worker are not started
+                        for task in tasks:
+                            task.cancel()
+                        await asyncio.gather(*tasks, return_exceptions=True)
  
     def _text_mask_single_page(self, pdf_path, page_num):
         """Page size + comic-text-detector pixel mask only (same raster as _extract_single_page).
