@@ -8,6 +8,7 @@
 | 工具 | 版本 | 說明 |
 |---|---|---|
 | uv | 最新 | setup_env.ps1 安裝；pyproject.toml + uv.lock 鎖版本 |
+| ziglang (zig cc) | 0.17.1 (只在 `uv run --with ziglang` 時暫時安裝) | 只用來編 MangaTranslate.exe：`uv run --with ziglang python launcher/build.py`，任何作業系統都能編出 Windows 執行檔。執行程式不需要 |
 | Python | 3.12 (.python-version，uv 自動下載) | 不需要 PyTorch |
 | onnxruntime-directml | 1.24.x (uv.lock) | Windows GPU：偵測、MangaOCR；LaMa 走 CPU |
 | rapidocr-onnxruntime | uv.lock | 備援 OCR / 偵測 |

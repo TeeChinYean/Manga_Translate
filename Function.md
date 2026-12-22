@@ -22,6 +22,7 @@
 | setup_env.ps1 / setup_models.ps1 | uv 建 .venv；下載 ONNX 模型，最後執行 optimize_models.py | pyproject.toml, uv.lock, optimize_models.py |
 | setup_llama.ps1 | 一次性下載 llama.cpp 與 Qwen 3.5 4B GGUF | llama_local |
 | start_web_app.bat / .ps1 | 一鍵啟動；`lan` / `-Lan` 開放區網 | main.py |
+| MangaTranslate.exe (launcher/launcher.c) | 和 .bat 相同的啟動程式：依模式設定環境變數、結束佔用連接埠的舊程式、用 .venv 的 python 啟動 main.py；伺服器有回應後才開瀏覽器。只是啟動器，模型和 .venv 仍在資料夾裡 | main.py |
 
 ```mermaid
 flowchart LR

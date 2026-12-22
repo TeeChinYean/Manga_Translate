@@ -645,3 +645,11 @@
 - 第5巻第 26-75 頁（字多的 50 頁，內顯偵測），各跑 2 次：預設 134.7 / 146.6 s；擷取 2 頁同時 137.8 / 137.7 s；LaMa 只留 1 個 131.2 / 136.1 s；兩者都改 134.0 / 132.1 s。差距都在誤差內（同一設定兩次就差 12 s）。
 - 原因：這段頁面擷取的工作量（約 123 s）幾乎等於總時間，而所有 CPU 核心已經滿載。擷取 2 頁同時跑時偵測確實和 OCR 重疊了，但 OCR 因為多了競爭而變慢，總時間不變。要再快只能減少 CPU 的工作量，不是重新分配。
 - LaMa 的 ONNX 圖最佳化等級（disable / basic / extended / all）在 VM 上量過，速度沒有差別（256²：0.94-0.99 s），維持現狀。
+
+### [Start] 雙擊啟動的 MangaTranslate.exe（2026-12-22，還沒在 Windows 上執行過）
+- 說明：專案資料夾裡多一個約 100 KB 的 `MangaTranslate.exe`，做的事和 `start_web_app.bat` 一樣，參數也一樣（`cpu` / `gpu` / `lan`，另有 `nobrowser`）。它是啟動器，不是整包：模型、`llama\`、`.venv` 共約 10 GB，仍留在資料夾裡，所以 `.exe` 要放在專案資料夾內才能用。
+- 和 .bat 的差別：瀏覽器等伺服器有回應後才打開（.bat 是先開，頁面要重新整理）；連接埠讀 `PORT`（預設 8000）。
+- `MangaTranslate.exe --check` 只印出它會用哪個 python、哪個資料夾、設哪些環境變數，不啟動任何東西。
+- 涉及檔案：`launcher/launcher.c`、`launcher/launcher.rc`、`launcher/app.ico`、`launcher/build.py`、`MangaTranslate.exe`、`test/test_launcher.py`
+- 測試：檔案格式（64 位元主控台程式）、內含目前 `launcher.c` 的雜湊、模式設定表和 .bat 逐項相同。**程式本身沒有執行過**：VM 是 Linux，Wine 在我這邊的環境裡一啟動就當掉。實際執行的測試（`--check` 的輸出）寫在 `test_launcher.py`，只會在 Windows 上跑。
+- 狀態：已編譯，待實機確認。出問題時 `start_web_app.bat` 照常可用。

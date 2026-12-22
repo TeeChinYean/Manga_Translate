@@ -4,6 +4,7 @@
 flowchart LR
   subgraph Start["啟動"]
     BAT["start_web_app.bat / .ps1"]
+    EXE["MangaTranslate.exe<br/>launcher/launcher.c"]
     SETUP["setup_llama.ps1<br/>下載 llama.cpp + GGUF"]
     SMOD["setup_models.ps1<br/>下載 ONNX 模型"]
     OPT["加速版模型<br/>pdf_translate/optimize_models.py"]
@@ -39,6 +40,7 @@ flowchart LR
     LW["core/lama_worker.py"]
   end
   BAT --> MAIN
+  EXE --> MAIN
   SETUP -.-> LL
   SMOD --> OPT
   OPT -.->|"opt*.onnx / decoder_cross / decoder_step / decoder_cached"| EXT & MOCR
@@ -65,6 +67,7 @@ flowchart LR
 |---|---|
 | 本地 LLM 啟動 (llama.cpp) | core/llama_local.py, core/engine.py, setup_llama.ps1 |
 | 網頁託管 / 區網 / 登入 | pdf_translate/main.py (HOST/PORT), core/auth.py, start_web_app.bat, start_web_app.ps1 |
+| 雙擊啟動的 .exe | MangaTranslate.exe, launcher/launcher.c, launcher/launcher.rc, launcher/app.ico, launcher/build.py |
 | MTP / KV cache / 顯存檢查 | core/llama_local.py, core/engine.py |
 | 翻譯 (含跨批次上下文) | core/engine.py, core/local_translator.py, core/text_check.py |
 | 擷取 / OCR | core/extractor.py, core/manga_ocr_onnx.py, core/manga_worker.py (torch 可選) |
