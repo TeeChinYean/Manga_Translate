@@ -26,8 +26,10 @@
   var url = location.hash.slice(1) || "http://127.0.0.1:8000";
   document.getElementById("link").href = url;
   setTimeout(function () { document.getElementById("manual").style.visibility = "visible"; }, 20000);
+  // The probe asks for a tiny answer, not the UI page: leaving this page while the UI page is
+  // still arriving cuts the connection, and the server logs that as an error (2026-12-22).
   (function probe() {
-    fetch(url, { mode: "no-cors", cache: "no-store" })
+    fetch(url + "/favicon.ico", { mode: "no-cors", cache: "no-store" })
       .then(function () { location.replace(url); })
       .catch(function () { setTimeout(probe, 500); });
   })();

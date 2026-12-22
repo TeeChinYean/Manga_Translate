@@ -678,4 +678,5 @@
 - 退路：找不到 Edge / Chrome → 自動用主控台方式；視窗的行程追蹤不到 → 跳出一個對話框，按「確定」結束伺服器；伺服器自己停掉 → 對話框顯示記錄檔位置。
 - 涉及檔案：`launcher/launcher.c`、`launcher/loading.html`、`launcher/build.py`、`MangaTranslate.exe`、`test/test_launcher.py`
 - 測試：檔案是 64 位元視窗程式、內含目前原始碼的雜湊、模式設定和 .bat 相同；等待頁的邏輯在 jsdom 裡跑過（伺服器沒回應時重試，有回應後跳轉）。**程式本身仍然沒有執行過**（Linux VM，Wine 在這個環境不能用），所以視窗、隱藏主控台、關視窗結束這幾段都是第一次雙擊才會知道結果。
-- 狀態：已編譯，待實機確認。`start_web_app.bat` 和 `MangaTranslate.exe console` 都是不依賴這些新程式碼的舊路徑。
+- 狀態：2026-12-22 22:07 使用者實機啟動成功（應用程式模式：伺服器輸出進了 `server_output.log`，視窗載入介面，llama 8 秒就緒，偵測器和 OCR 編碼器都載入到內顯）。關視窗後行程是否全部結束還沒有記錄可以確認。
+- 首次實機啟動發現：等待頁用介面首頁當探測目標，跳轉時連線被切斷，伺服器記了一筆 `ConnectionResetError`（無害）。已改成探測 `/favicon.ico`。

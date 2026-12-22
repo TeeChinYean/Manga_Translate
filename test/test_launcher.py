@@ -74,6 +74,7 @@ class LauncherTests(unittest.TestCase):
         self.assertIn("location.hash", page)
         self.assertIn('mode: "no-cors"', page, "only whether the server answers matters")
         self.assertIn("location.replace(url)", page)
+        self.assertIn('fetch(url + "/favicon.ico"', page, "a tiny answer: nothing is cut off when the page moves on")
 
     def test_modes_set_what_the_bat_sets(self):
         self.assertEqual(c_tables(), bat_tables())
