@@ -10,6 +10,8 @@ os.environ.setdefault("APP_LOG", os.path.join(tempfile.gettempdir(), "manga_tran
 # the same result on every computer: no model moves to an integrated GPU unless a test asks for it
 os.environ.setdefault("DETECTOR_DEVICE", "cpu")
 os.environ.setdefault("OCR_ENCODER_DEVICE", "cpu")
+# and no test reads or writes the real extraction cache
+os.environ.setdefault("EXTRACT_CACHE", "0")
 
 
 def fake_repo(files):

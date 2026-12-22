@@ -6,6 +6,7 @@
 | core/engine.py | 翻譯主邏輯；讀寫某系列的術語檔 (`read_series_terms` / `write_series_terms`，給網頁術語表用)；每批翻譯附上前幾句譯文當上下文 (`_context_begin` / `_context_end`，換任務時清空；同時翻兩批時，前一批還沒翻完的句子以原文附上)；檢查並自動啟動 LLM (port 18089)；請求預設關閉 Qwen 思考；啟動後量顯存，被擠掉時重啟 (B29) | llama_local, local_translator |
 | core/llama_local.py | 找 `llama/` 內的 llama-server 與 `models/*.gguf`，直接啟動 (無 Docker)，KV cache 預設 8-bit；讀 GGUF 判斷 MTP，MTP 啟動失敗自動改不帶 MTP；日誌寫到 data/llama-server.log | 被 engine 使用 |
 | core/manga_ocr_onnx.py | MangaOCR 用 ONNX Runtime 跑 (無 torch)：預設 int8 + greedy + no_repeat 3，解完的句子移出批次 (比 fp32 beam4 快約 8 倍)；int8 壞掉自動用 fp32；有 decoder_cross / decoder_step 時用拆開的解碼器，CPU 上有 decoder_cached 時用帶 cache 的；CPU 上編碼器一次一張 | 被 extractor 使用 |
+| core/extract_cache.py | 每頁的擷取結果 (文字框、OCR 文字、文字遮罩) 留到下次：同一份 PDF、同樣的模型 / 設定 / 擷取程式碼再跑時直接讀回，不再偵測和 OCR。一本一個 `.jsonl` 檔 (`data/extract_cache/`)，超過上限刪最久沒用的 | 被 extractor 使用 |
 | core/offload.py | MangaOCR 編碼器改由閒置的內顯執行 (`OCR_ENCODER_DEVICE`)：模型放在子行程，先和 CPU 並排比對輸出與速度 (`EncoderOffload`)，確定比較快才切換；逾時、行程死掉、輸出不對、變慢都回到 CPU | adapter_worker (子行程), hardware；被 manga_ocr_onnx 使用 |
 | core/adapter_worker.py | 上面的子行程：在 DirectML 顯示卡上載入模型 (多個版本時挑輸出相同且最快的)、分批執行；當掉只影響自己 | hardware |
 | pdf_translate/optimize_models.py | 一次性產生加速版模型：偵測模型去掉沒用到的 det 輸出、長方形輸入版本 (共用權重檔)；MangaOCR 解碼器拆成 cross (每張圖算一次) + step (每個字一次)，再加上 self-attention cache 版 (cached：每步只算新的一個字)；LaMa 改成任意輸入大小 (lama_dyn.onnx)。產生後自動和原模型比對 | 被 setup_models.ps1 呼叫；輸出給 extractor、manga_ocr_onnx 使用 |

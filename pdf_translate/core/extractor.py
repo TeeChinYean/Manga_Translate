@@ -286,6 +286,37 @@ def _get_comic_detector():
                     _COMIC_DETECTOR_RECT.clear()
     return _COMIC_DETECTOR_SESSION
 
+_CACHE_ENV_SKIP = ("THREADS", "WORKERS", "DEVICE", "UNLOAD", "MIN_FREE", "MIN_PAGES", "GPU_WORKER", "ENC_BATCH", "CACHE")
+_CACHE_CODE = {}
+
+
+def _cache_settings(source_lang, mask_only: bool) -> dict:
+    """Everything besides the PDF that decides what extraction returns: language, models, the
+    settings these modules read, and the extraction code itself (any edit starts a new cache)."""
+    import hashlib
+    from core import extract_cache, manga_ocr_onnx
+    if not _CACHE_CODE:
+        digest, names = hashlib.sha1(), set()
+        for path in (os.path.abspath(__file__), os.path.abspath(manga_ocr_onnx.__file__)):
+            with open(path, "rb") as f:
+                source = f.read()
+            digest.update(source)
+            names.update(m.decode() for m in re.findall(rb'os\.getenv\("([A-Z0-9_]+)"', source))
+        _CACHE_CODE.update(digest=digest.hexdigest(),
+                           env=sorted(n for n in names if not any(part in n for part in _CACHE_ENV_SKIP)))
+    models = []
+    for folder in (_DETECTOR_DIR, manga_ocr_onnx.MODEL_DIR):
+        try:
+            models += sorted((e.name, e.stat().st_size) for e in os.scandir(folder)
+                             if e.is_file() and not e.name.endswith((".part", ".log")))
+        except OSError:
+            pass
+    return {"version": extract_cache.VERSION, "lang": source_lang, "mask_only": bool(mask_only),
+            "code": _CACHE_CODE["digest"], "fitz": getattr(fitz, "VersionBind", ""),
+            "ocr_crop_scale": OCR_CROP_SCALE, "detector_opt": DETECTOR_OPT, "detector_rect": DETECTOR_RECT,
+            "env": {name: os.getenv(name, "") for name in _CACHE_CODE["env"]}, "models": models}
+
+
 def _detector_options(ort):
     from core import cpu_budget
     from core.hardware import ort_quiet_threads, ort_threads
@@ -1273,6 +1304,29 @@ class PDFLayoutExtractor:
         self.doc.close()
         # Pages whose extraction raised: list of (page_num, error message). See BUG.md B4.
         self.failed_pages = []
+        self._page_caches = {}      # (source_lang, mask_only) -> core.extract_cache.PageCache or None
+        self.cached_pages = 0       # pages of this job that came from the cache
+
+    def _page_cache(self, source_lang, mask_only: bool):
+        """Results of an earlier run of this PDF with the same models and settings (core.extract_cache)."""
+        key = (source_lang, bool(mask_only))
+        if key not in self._page_caches:
+            from core import extract_cache
+            self._page_caches[key] = extract_cache.open_cache(self.pdf_path, _cache_settings(source_lang, mask_only))
+        return self._page_caches[key]
+
+    def _cached_page(self, page_num, source_lang, mask_only, extract):
+        cache = self._page_cache(source_lang, mask_only)
+        if cache is not None:
+            hit = cache.get(page_num)
+            if hit is not None:
+                self.cached_pages += 1
+                _xstat("from_cache", 0.0)
+                return hit
+        result = extract()
+        if cache is not None:
+            cache.put(page_num, result)      # written before anyone adds translations to the blocks
+        return result
 
     def extract_layout(self, page_range_list=None, source_lang="Japanese"):
         """
@@ -1356,9 +1410,19 @@ class PDFLayoutExtractor:
                         for task in tasks:
                             task.cancel()
                         await asyncio.gather(*tasks, return_exceptions=True)
+            if getattr(self, "cached_pages", 0):
+                logger.info(f"[ExtractCache] {self.cached_pages} of {len(pages_to_extract)} pages came from an earlier "
+                            f"run of this PDF (EXTRACT_CACHE=0 extracts them again)")
  
     def _text_mask_single_page(self, pdf_path, page_num):
-        """Page size + comic-text-detector pixel mask only (same raster as _extract_single_page).
+        return self._cached_page(page_num, "", True, lambda: self._text_mask_page_now(pdf_path, page_num))
+
+    def _extract_single_page(self, pdf_path, page_num, source_lang="Japanese"):
+        return self._cached_page(page_num, source_lang, False,
+                                 lambda: self._extract_page_now(pdf_path, page_num, source_lang))
+
+    def _text_mask_page_now(self, pdf_path, page_num):
+        """Page size + comic-text-detector pixel mask only (same raster as _extract_page_now).
         The renderer uses the mask to erase whole glyphs incl. furigana (B15)."""
         _t_page = _time.time()
         doc = fitz.open(pdf_path)
@@ -1389,7 +1453,7 @@ class PDFLayoutExtractor:
         _xstat("page_total", _time.time() - _t_page)
         return result
 
-    def _extract_single_page(self, pdf_path, page_num, source_lang="Japanese"):
+    def _extract_page_now(self, pdf_path, page_num, source_lang="Japanese"):
         """
         Thread-safe dual-engine page extraction:
         1. Fast Path: Native digital PDF text extraction via PyMuPDF (0ms, 100% precision, 0 GPU).

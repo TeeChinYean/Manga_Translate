@@ -20,6 +20,7 @@ flowchart LR
     EXT["core/extractor.py"]
     MOCR["core/manga_ocr_onnx.py"]
     OFF["內顯分擔<br/>core/offload.py"]
+    XC["擷取結果快取<br/>core/extract_cache.py"]
     AW["子行程<br/>core/adapter_worker.py"]
     REN["core/renderer.py"]
   end
@@ -47,6 +48,7 @@ flowchart LR
   OPT -.->|"lama_dyn.onnx"| REN
   MOCR --> HW
   MOCR --> OFF
+  EXT --> XC
   OFF --> HW
   OFF -.->|"子行程 + pipe"| AW
   AW --> HW
@@ -71,6 +73,7 @@ flowchart LR
 | MTP / KV cache / 顯存檢查 | core/llama_local.py, core/engine.py |
 | 翻譯 (含跨批次上下文) | core/engine.py, core/local_translator.py, core/text_check.py |
 | 擷取 / OCR | core/extractor.py, core/manga_ocr_onnx.py, core/manga_worker.py (torch 可選) |
+| 同一本重跑不再偵測 / OCR (擷取結果快取) | core/extract_cache.py, core/extractor.py (_cached_page, _cache_settings) |
 | OCR 編碼器交給內顯 (子行程、先比對再切換、失敗回 CPU) | core/offload.py, core/adapter_worker.py, core/manga_ocr_onnx.py, core/extractor.py (ocr_encoder_status), pdf_translate/optimize_models.py (encoder_model_fp16.onnx) |
 | 安裝 | setup_env.ps1, setup_models.ps1, setup_llama.ps1, pyproject.toml, uv.lock |
 | 模型加速 (偵測裁剪 / 長方形輸入、OCR 解碼器拆開 + KV cache、LaMa 任意輸入大小、ORT 不空轉) | pdf_translate/optimize_models.py, core/extractor.py, core/manga_ocr_onnx.py, core/hardware.py, core/renderer.py, setup_models.ps1 |
