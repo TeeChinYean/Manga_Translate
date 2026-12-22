@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Manga Translate</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px;
+         background: #1f2937; color: #f9fafb; font: 16px/1.5 "Microsoft YaHei", "Segoe UI", sans-serif; }
+  .ring { width: 44px; height: 44px; border: 4px solid #4b5563; border-top-color: #f59e0b; border-radius: 50%;
+          animation: turn 0.9s linear infinite; }
+  @keyframes turn { to { transform: rotate(360deg); } }
+  small { color: #9ca3af; }
+  a { color: #fbbf24; }
+  #manual { visibility: hidden; }
+</style>
+</head>
+<body>
+<div class="ring"></div>
+<div>正在启动翻译服务…</div>
+<small>第一次启动要载入模型，可能需要十几秒</small>
+<small id="manual">一直停在这里？<a id="link" href="#">直接打开</a></small>
+<script>
+  // MangaTranslate.exe opens this page with the server address after "#". The window is shown at
+  // once; the page moves on when the server answers.
+  var url = location.hash.slice(1) || "http://127.0.0.1:8000";
+  document.getElementById("link").href = url;
+  setTimeout(function () { document.getElementById("manual").style.visibility = "visible"; }, 20000);
+  (function probe() {
+    fetch(url, { mode: "no-cors", cache: "no-store" })
+      .then(function () { location.replace(url); })
+      .catch(function () { setTimeout(probe, 500); });
+  })();
+</script>
+</body>
+</html>

@@ -1,5 +1,6 @@
-"""MangaTranslate.exe (launcher/launcher.c): a Windows program built from the current source,
-with the same mode settings as start_web_app.bat. Running it is only possible on Windows."""
+"""MangaTranslate.exe (launcher/launcher.c): a Windows program (no console of its own) built from
+the current source, with the same mode settings as start_web_app.bat. Running it is only
+possible on Windows."""
 import hashlib
 import os
 import re
@@ -53,7 +54,7 @@ def bat_tables():
 
 
 class LauncherTests(unittest.TestCase):
-    def test_exe_is_a_64_bit_windows_console_program(self):
+    def test_exe_is_a_64_bit_windows_program_without_a_console(self):
         data = read(EXE, "rb")
         self.assertEqual(data[:2], b"MZ")
         pe = struct.unpack_from("<I", data, 0x3C)[0]
@@ -61,12 +62,18 @@ class LauncherTests(unittest.TestCase):
         machine, = struct.unpack_from("<H", data, pe + 4)
         magic, = struct.unpack_from("<H", data, pe + 24)
         subsystem, = struct.unpack_from("<H", data, pe + 24 + 68)
-        self.assertEqual((machine, magic, subsystem), (0x8664, 0x20B, 3), "x86-64, PE32+, console")
+        self.assertEqual((machine, magic, subsystem), (0x8664, 0x20B, 2), "x86-64, PE32+, windowed (app mode shows no console)")
         self.assertLess(len(data), 2_000_000, "a launcher, not a bundle")
 
     def test_exe_was_built_from_the_current_source(self):
         sha = hashlib.sha1(read(SOURCE, "rb").replace(b"\r\n", b"\n")).hexdigest().encode()
         self.assertIn(sha, read(EXE, "rb"), "launcher.c changed: run launcher/build.py again")
+
+    def test_loading_page_takes_the_server_address_from_the_launcher(self):
+        page = read(os.path.join(REPO, "launcher", "loading.html"))
+        self.assertIn("location.hash", page)
+        self.assertIn('mode: "no-cors"', page, "only whether the server answers matters")
+        self.assertIn("location.replace(url)", page)
 
     def test_modes_set_what_the_bat_sets(self):
         self.assertEqual(c_tables(), bat_tables())
@@ -88,6 +95,12 @@ class LauncherTests(unittest.TestCase):
                     {ln[4:].split("=", 1)[0]: ln[4:].split("=", 1)[1] for ln in lines if ln.startswith("env ")}
             info, env = check()
             self.assertEqual((info["mode"], info["lan"], info["browser"], info["port"]), ("auto", "0", "1", "8000"))
+            self.assertEqual(info["ui"], "app" if info["window_browser"] else "console", "its own window when Edge / Chrome exists")
+            self.assertEqual(info["loading_page_found"], "0")
+            self.assertTrue(info["server_log"].endswith(os.path.join("pdf_translate", "data", "server_output.log")))
+            self.assertNotIn(os.path.normcase(root), os.path.normcase(info["window_profile"]), "the browser profile is not in the project")
+            self.assertEqual(check("console")[0]["ui"], "console")
+            self.assertEqual(check("lan")[0]["ui"], "console", "the LAN password is printed in the console")
             self.assertEqual(os.path.normcase(info["root"]), os.path.normcase(root))
             self.assertEqual((info["python_found"], info["script_found"], info["python"]), ("0", "1", "python"))
             self.assertEqual(env, {})

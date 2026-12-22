@@ -12,6 +12,7 @@ venv/
 pdf_translate/data/cache/
 pdf_translate/data/bench/
 pdf_translate/data/adapter_worker.log
+pdf_translate/data/server_output.log
 pdf_translate/data/extract_cache/
 pdf_translate/data/uploads/*
 !pdf_translate/data/uploads/.gitkeep

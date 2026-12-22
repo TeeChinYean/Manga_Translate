@@ -26,8 +26,8 @@ def main() -> int:
         res, exe = os.path.join(tmp, "launcher.res"), os.path.join(tmp, "MangaTranslate.exe")
         steps = [
             zig + ["rc", "-fo", res, "--", os.path.join(HERE, "launcher.rc")],
-            zig + ["cc", "-target", "x86_64-windows-gnu", "-municode", "-O2", "-s", f'-DSOURCE_SHA1="{source_sha1()}"',
-                   os.path.join(HERE, "launcher.c"), res, "-o", exe, "-lws2_32", "-liphlpapi", "-lshell32", "-lole32", "-Wall", "-Wextra"],
+            zig + ["cc", "-target", "x86_64-windows-gnu", "-municode", "-Wl,--subsystem,windows", "-O2", "-s", f'-DSOURCE_SHA1="{source_sha1()}"',
+                   os.path.join(HERE, "launcher.c"), res, "-o", exe, "-lws2_32", "-liphlpapi", "-lshell32", "-lole32", "-lshlwapi", "-luser32", "-ladvapi32", "-Wall", "-Wextra"],
         ]
         for step in steps:
             done = subprocess.run(step, cwd=HERE)

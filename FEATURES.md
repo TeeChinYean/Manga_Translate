@@ -665,3 +665,17 @@
 - 涉及檔案：`launcher/launcher.c`、`launcher/launcher.rc`、`launcher/app.ico`、`launcher/build.py`、`MangaTranslate.exe`、`test/test_launcher.py`
 - 測試：檔案格式（64 位元主控台程式）、內含目前 `launcher.c` 的雜湊、模式設定表和 .bat 逐項相同。**程式本身沒有執行過**：VM 是 Linux，Wine 在我這邊的環境裡一啟動就當掉。實際執行的測試（`--check` 的輸出）寫在 `test_launcher.py`，只會在 Windows 上跑。
 - 狀態：已編譯，待實機確認。出問題時 `start_web_app.bat` 照常可用。
+
+### [Start] MangaTranslate.exe 以應用程式方式開啟（2026-12-22，還沒在 Windows 上執行過）
+- 說明：雙擊 `MangaTranslate.exe` 現在是「應用程式」模式：
+  - 介面在自己的視窗裡（Edge 的 `--app` 模式，沒有網址列和分頁；沒有 Edge 時用 Chrome），視窗先顯示等待頁，伺服器有回應後自動換成介面。
+  - 沒有黑色視窗。伺服器在沒有視窗的主控台裡執行，輸出寫到 `pdf_translate/data/server_output.log`（不是「沒有主控台」，否則伺服器每次呼叫 nvidia-smi 之類都會閃一個視窗）。
+  - 關掉視窗就結束：伺服器和它啟動的所有程式（.venv 後面真正的 python、OCR 子行程、llama-server）放在同一個 job object 裡，一起停止，顯存釋放；從工作管理員結束 MangaTranslate.exe 也一樣。之前用主控台方式留下的 llama-server 也會一併結束。
+  - 注意：翻譯進行中關掉視窗，該次翻譯會中斷（和現在關掉黑色視窗一樣），不會先詢問。
+  - 已經開著時再雙擊，只會多開一個視窗，不會啟動第二個伺服器。
+- 其他參數：`console` 回到和 `.bat` 一樣的方式（黑色視窗 + 預設瀏覽器）；`lan` 一律用主控台方式，因為登入密碼印在那裡；`shortcut` 在桌面和開始功能表建立捷徑；`cpu` / `gpu` 照舊。
+- 視窗用獨立的瀏覽器設定檔，放在 `%LOCALAPPDATA%\MangaTranslate\window`（不在專案資料夾裡，不會被 OneDrive 同步）。這樣那個瀏覽器行程只屬於這個視窗，才能知道視窗什麼時候關掉。
+- 退路：找不到 Edge / Chrome → 自動用主控台方式；視窗的行程追蹤不到 → 跳出一個對話框，按「確定」結束伺服器；伺服器自己停掉 → 對話框顯示記錄檔位置。
+- 涉及檔案：`launcher/launcher.c`、`launcher/loading.html`、`launcher/build.py`、`MangaTranslate.exe`、`test/test_launcher.py`
+- 測試：檔案是 64 位元視窗程式、內含目前原始碼的雜湊、模式設定和 .bat 相同；等待頁的邏輯在 jsdom 裡跑過（伺服器沒回應時重試，有回應後跳轉）。**程式本身仍然沒有執行過**（Linux VM，Wine 在這個環境不能用），所以視窗、隱藏主控台、關視窗結束這幾段都是第一次雙擊才會知道結果。
+- 狀態：已編譯，待實機確認。`start_web_app.bat` 和 `MangaTranslate.exe console` 都是不依賴這些新程式碼的舊路徑。

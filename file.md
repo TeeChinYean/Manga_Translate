@@ -2,8 +2,8 @@
 
 **/ (根目錄)**
 - start_web_app.bat / start_web_app.ps1 — 啟動腳本 (auto|cpu|gpu, lan)
-- MangaTranslate.exe — 啟動用的小程式 (約 100 KB)，做的事和 .bat 一樣；由 launcher/ 編出來
-- launcher/ — launcher.c (wmain, free_port, open_browser_when_ready, 模式設定表)、launcher.rc + app.ico (圖示 / 版本資訊)、build.py (用 zig 編譯)
+- MangaTranslate.exe — 啟動用的小程式 (約 110 KB)：預設是「應用程式」模式 (自己的視窗、沒有主控台)，`console` 參數時和 .bat 一樣；由 launcher/ 編出來
+- launcher/ — launcher.c (wWinMain, run_app, run_console, start_server, open_window, stop_llama, free_port, make_shortcuts, 模式設定表)、loading.html (視窗先顯示的等待頁)、launcher.rc + app.ico (圖示 / 版本資訊)、build.py (用 zig 編譯)
 - setup_env.ps1 — uv 建 .venv (無 torch；-Torch 加舊路線)
 - setup_models.ps1 — 下載 comic-text-detector / LaMa / MangaOCR ONNX
 - pyproject.toml, uv.lock, .python-version — 套件與版本鎖
@@ -70,7 +70,7 @@
 - test_extract_cache.py — 擷取結果快取：原樣取回且每次是新的副本、內容相同檔名不同算同一本、被截斷 / 壞掉的行重新擷取、語言 / 解析度 / 解碼設定 / 程式碼一變就換快取、執行緒數與裝置不影響、失敗頁不存、資料夾滿了先刪最久沒用的、真實頁面前後一致
 - test_offload.py — 內顯分擔：先比對再切換、不比 CPU 快 / 輸出不同 / 中途失敗 / 變慢都回 CPU、比對不拖住工作；真的子行程 (CPU provider)：載入、分批、錯誤、逾時被終止、行程死掉；真編碼器在子行程時辨識結果相同
 - test_extract_order.py — 串流擷取照頁序交出每一頁 (1 個或多個 worker)、失敗頁不打亂順序、後面的頁不拖住前面的頁、取消後不再開始新的頁
-- test_launcher.py — MangaTranslate.exe 是 64 位元主控台程式、由目前的 launcher.c 編出、模式設定和 .bat 一致；`--check` 的輸出 (只在 Windows 上跑)
+- test_launcher.py — MangaTranslate.exe 是 64 位元視窗程式、由目前的 launcher.c 編出、模式設定和 .bat 一致、等待頁從網址取得伺服器位置；`--check` 的輸出 (只在 Windows 上跑)
 - test_detector_device.py — DETECTOR_DEVICE：只在 NVIDIA 旁邊有第二張卡時用內顯、開不起來 / 執行失敗 / 佔到 NVIDIA 顯存時回 CPU、內顯上不等 OCR 的 CPU 閘
 - test_translate_concurrency.py — 同時幾批翻譯：不超過上限、照頁序開始、失敗會停；前一批沒翻完時附原文；設定跟 LLAMA_SLOTS
 - test_dialogue_context.py — 下一批翻譯帶上前幾句、關閉 / 換任務 / 重譯時不帶
