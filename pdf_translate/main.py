@@ -117,6 +117,18 @@ os.makedirs(STATIC_DIR, exist_ok=True)
 
 # Global memory databases for async queues
 translation_queue = asyncio.Queue()
+_BACKGROUND_TASKS = set()
+
+
+def keep_task(coro):
+    """Start a background task and hold a reference to it: the event loop itself only keeps a
+    weak one, so a task nobody refers to may be collected before it is done."""
+    task = asyncio.ensure_future(coro)
+    _BACKGROUND_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_TASKS.discard)
+    return task
+
+
 status_db = {}  # {task_id: {"percent": int, "stage": str, "status": str, "download_url": str, "metrics": dict}}
 cancelled_tasks = set()
 
@@ -451,11 +463,11 @@ async def startup_event():
     translation_engine = HighPerformanceTranslationEngine(use_gpu=True)
     
     # Start the non-blocking background queue task listener
-    asyncio.create_task(translation_worker())
+    keep_task(translation_worker())
     logger.info("[✓] Background Translation Queue Guardian started successfully!")
 
     # Preload and pre-warm all OCR models & Turbovec LLM in the background
-    asyncio.create_task(preload_all_models())
+    keep_task(preload_all_models())
 
 # ----------------------------------------------------
 # Asynchronous Background Queue Worker Pipeline
@@ -1751,7 +1763,7 @@ async def set_tuning(req: TuneRequest, request: Request):
     if llm_ok is not None:
         state["llm_restarted"] = llm_ok
     # load the models again now, so the next task does not pay the cold load (LaMa: 14-24 s on Windows)
-    asyncio.ensure_future(preload_all_models())
+    keep_task(preload_all_models())
     logger.info(f"[Tune] {state}")
     return state
 
