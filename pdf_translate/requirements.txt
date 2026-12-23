@@ -7,7 +7,9 @@ httpx>=0.24.1
 watchfiles>=0.19.0
 
 # PDF & OCR Libraries
-pymupdf>=1.22.0
+# Japanese OCR (main engine). Needs PyTorch: for GPU install the CUDA build first (see the note at the end)
+manga-ocr>=0.1.14
+pymupdf>=1.24.3,<3   # "import pymupdf" (the old "fitz" name is deprecated)
 easyocr>=1.7.0
 opencv-python>=4.7.0.72
 pillow>=9.5.0

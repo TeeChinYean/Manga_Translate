@@ -11,7 +11,7 @@ import re
 import warnings
 warnings.filterwarnings("ignore", category=UserWarning)
 warnings.filterwarnings("ignore", category=FutureWarning)
-import fitz  # PyMuPDF
+import pymupdf as fitz  # PyMuPDF (the old "fitz" module name is deprecated)
 import concurrent.futures
 import logging
 import threading

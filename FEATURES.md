@@ -482,3 +482,17 @@
   - 磁盘：每页多一张 PNG（compress_level=1），开始新翻译时和 last_result 一起删除；KEEP_LAST_RESULT=0 时不保留
 - 相关测试：test/test_p4_reletter_cache.py（与完整重绘逐像素相同、框移动 / 删除 / 参数变 / 文件不见时不用缓存、真实 worker 两次运行：第二次没有 masks / telea / lama 统计且输出一致）
 - 状态：Done
+
+### [Repo] 修 4 个旧问题（B1–B4，2026-12-23）
+- B1：requirements.txt 加上 manga-ocr（日文主力 OCR，原来照 README 安装会缺）。
+- B2：所有 `import fitz` 改成 `import pymupdf as fitz`（新版 PyMuPDF 对旧名字发出「将移除」警告），requirements 锁 `pymupdf>=1.24.3,<3`。
+- B3：删掉 translate_batch 里永远走不到的「纯数字直通」（`_is_noise` 先把纯数字当音效）；行为不变：数字框保持原图。
+- B4：main.py 重复的 import、没用的 `render_tasks`，renderer.py 没用的 `import sys`。
+- 相关测试：test/test_bugfixes.py
+- 状态：Done
+
+### [Render] 擦字图后台保存、提前擦字的页留在内存（D1）
+- 说明：P3/P4 加的擦字 PNG 每页要 ~118 ms（雲端實測，1132×1600），原来排在重绘路径上。现在 PNG 在后台线程写，排字不用等；KEEP_LAST_RESULT=0 时完全不写。提前擦字（P3）在可用内存够时（每页约 6 MB + 保留 2 GB）直接留在内存，不再写 PNG 再读回（读回 ~32 ms/页）；内存不够照旧写盘。
+- 涉及文件/模块：core/renderer.py（`erase_page(keep_healed)`、`flush_erased()`、`_save_erased_png`、`render_single_page_to_temp(keep_erased)`）、main.py（`ram_allows_mb`、`ERASED_PAGE_MB`、`ERASED_RAM_RESERVE_MB`、`start_erase_ahead`、`render_page`、流水线结束时 `flush_erased`）
+- 相关测试：test/test_p3_erase_split.py（内存 / 磁盘两条路结果相同、PNG 没写完排字已完成、不保留结果时不写 PNG）
+- 状态：Done

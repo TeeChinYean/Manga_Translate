@@ -865,8 +865,6 @@ def will_translate(text: str, source_lang: str = "Japanese") -> bool:
         return source_lang != "Korean"
     if _is_noise(raw):
         return False
-    if raw.isdigit() and len(raw) <= 4:
-        return True
     return _letters(raw) if source_lang == "Japanese" else True
 
 
@@ -1251,11 +1249,6 @@ class HighPerformanceTranslationEngine:
             if _is_noise(raw):
                 block["is_sfx"] = True
                 block["translation_engine"] = "SFX Noise Filter (音效跳过)"
-                continue
-            if raw.isdigit() and len(raw) <= 4:
-                results[i] = raw
-                block["google_trans"] = raw
-                block["translation_engine"] = "Numeric Passthrough (纯数字)"
                 continue
 
             src = "ko" if source_lang == "Korean" else _detect_src_lang(raw)

@@ -38,7 +38,7 @@ import hashlib
 import zipfile
 import shutil
 import tempfile
-import fitz
+import pymupdf as fitz  # PyMuPDF (the old "fitz" module name is deprecated)
 
 # Dynamic CPU core detection and multi-threading optimization
 num_cores = multiprocessing.cpu_count()
@@ -71,8 +71,6 @@ from fastapi.responses import HTMLResponse, StreamingResponse, FileResponse, Res
 from typing import List, Optional
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
-
-import fitz
 
 # Import core pipeline components
 from core.extractor import PDFLayoutExtractor
@@ -159,6 +157,17 @@ DEFAULT_CONTEXT_CHUNK = 12  # Japanese lines per LLM call in 'serial' mode
 RENDER_CONCURRENCY = max(1, int(os.getenv("RENDER_CONCURRENCY", "3")))  # pages rendered at once (all modes)
 # P3: in 'overlap' mode erase pages while the LLM translates (ERASE_AHEAD=0 = old behaviour)
 ERASE_AHEAD = os.getenv("ERASE_AHEAD", "1") != "0"
+ERASED_PAGE_MB = 6            # one erased page held in RAM (1600 px high RGB, ~5.4 MB)
+ERASED_RAM_RESERVE_MB = 2048  # keep this much RAM free for the LLM / OCR / OS
+
+
+def ram_allows_mb(need_mb: float) -> bool:
+    """True when `need_mb` more RAM can be used and ERASED_RAM_RESERVE_MB still stays free."""
+    try:
+        import psutil
+        return psutil.virtual_memory().available / 2 ** 20 - need_mb >= ERASED_RAM_RESERVE_MB
+    except Exception:
+        return False
 # stream/overlap: translate once this many lines are buffered (0 = old per-page behaviour)
 # = one LLM call: the LLM starts as soon as the first 12 lines are extracted (180 held it ~30 pages)
 DEFAULT_STREAM_BATCH_LINES = max(0, int(os.getenv("TRANSLATE_BATCH_LINES", str(DEFAULT_CONTEXT_CHUNK))))
@@ -567,7 +576,6 @@ async def translation_worker():
             }
             await asyncio.sleep(0.3)
             
-            import fitz
             src_doc = fitz.open(pdf_path)
             actual_total_pages = len(src_doc)
             src_doc.close()
@@ -653,12 +661,17 @@ async def translation_worker():
             def start_erase_ahead(pages):
                 from core.engine import will_translate
                 cpu_lama = lama_uses_gpu()
+                # D1: keep the erased pages in RAM when there is room (no PNG write + read back
+                # before lettering); the PNG is then only written, in the background, for P4
+                in_ram = ram_allows_mb(len(pages) * ERASED_PAGE_MB)
+                save_dir = temp_dir if (KEEP_LAST_RESULT or not in_ram) else None
 
                 async def _erase(page, ids):
                     async with erase_slots:
                         return await renderer.erase_page(
                             page, src_doc[page["page_num"] - 1], translated_text_map, render_sem,
-                            erase_ids=ids, cpu_lama=cpu_lama, save_dir=temp_dir, keep_original=False)
+                            erase_ids=ids, cpu_lama=cpu_lama, save_dir=save_dir, keep_original=False,
+                            keep_healed=in_ram)
 
                 for page in pages:
                     if page["page_num"] in erase_ahead:
@@ -672,7 +685,6 @@ async def translation_worker():
                     asyncio.ensure_future(_mark_erased())
                 logger.info(f"[Pipeline] erasing {len(erase_ahead)} page(s) ahead of translation "
                             f"({'CPU' if cpu_lama else 'main'} LaMa)")
-            render_tasks = {}
             src_doc = fitz.open(pdf_path)
             
             # Progress counters
@@ -857,7 +869,8 @@ async def translation_worker():
                         src_page=src_page,
                         translated_text_map=translated_text_map,
                         temp_dir=temp_dir,
-                        sem=render_sem
+                        sem=render_sem,
+                        keep_erased=KEEP_LAST_RESULT
                     )
 
                 if dest_path and os.path.exists(dest_path):
@@ -1051,6 +1064,8 @@ async def translation_worker():
             finally:
                 for fut in erase_ahead.values():   # P3: nothing keeps erasing after a cancel / error
                     fut.cancel()
+                # D1: background erased-PNG writes finish before temp_dir is used / deleted
+                await renderer.flush_erased()
 
             stage_times["total"] = round(time.time() - t_pipeline0, 1)
             total_metrics["pipeline_mode"] = pipeline_mode if requested_mode == pipeline_mode else f"{requested_mode}->{pipeline_mode}"

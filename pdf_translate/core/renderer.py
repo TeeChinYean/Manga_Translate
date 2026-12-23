@@ -12,14 +12,13 @@ Pipeline per page:
 
 import os
 import re
-import sys
 import asyncio
 import threading
 import time
 import cv2
 import numpy as np
 import logging
-import fitz  # PyMuPDF
+import pymupdf as fitz  # PyMuPDF (the old "fitz" module name is deprecated)
 from PIL import Image, ImageDraw, ImageFont
 
 logger = logging.getLogger(__name__)
@@ -1664,6 +1663,7 @@ class PDFLayoutRenderer:
         # P4: page_num -> erased page kept on disk + what was erased, so a later edit that only
         # changes text / font / size / direction can re-letter it without erasing again
         self.erased_meta = {}
+        self._pending_saves = {}   # page_num -> future of the background erased-PNG write (D1)
 
     # ── Page rendering ──────────────────────────────────────────────────────
     # Heavy CPU work (mask building, Telea, text drawing, JPEG encode) runs in worker
@@ -1918,11 +1918,14 @@ class PDFLayoutRenderer:
         return healed
 
     async def erase_page(self, page_data, src_page, translated_text_map, sem, erase_ids=None,
-                         cpu_lama: bool = False, save_dir=None, keep_original: bool = True):
+                         cpu_lama: bool = False, save_dir=None, keep_original: bool = True,
+                         keep_healed: bool = True):
         """Stage 1 of a page render: rasterize, build masks, inpaint (Telea / LaMa).
         Needs no translation text when erase_ids is given (P3: runs while the LLM translates).
         save_dir: also write the erased page as erased_<n>.png (lossless) so the lettering can be
-        redone later without erasing again (P4). Returns the state letter_page() needs."""
+        redone later without erasing again (P4). keep_healed: keep the erased image in memory for
+        letter_page(); the PNG is then written in the background (D1) instead of before it.
+        Without it (low RAM) the PNG is written first and letter_page() reads it back."""
         page_num = page_data["page_num"]
         t = time.time()
         img, scale = self._rasterize(src_page)   # PyMuPDF is not thread-safe: stays on this thread
@@ -1944,11 +1947,14 @@ class PDFLayoutRenderer:
             _rstat("lama_page", time.time() - t)
 
         erased_path = None
+        keep_healed = keep_healed or not (save_dir and prep["blocks"])
         if save_dir and prep["blocks"]:
             erased_path = os.path.join(save_dir, f"erased_{page_num}.png")
-            t = time.time()
-            await asyncio.to_thread(healed.save, erased_path, format="PNG", compress_level=1)
-            _rstat("erased_save", time.time() - t)
+            if keep_healed:   # D1: nothing waits for the PNG, only store_last_result (flush_erased)
+                self._pending_saves[page_num] = asyncio.ensure_future(
+                    asyncio.to_thread(_save_erased_png, healed, erased_path))
+            else:
+                await asyncio.to_thread(_save_erased_png, healed, erased_path)
             self.erased_meta[page_num] = {"path": erased_path, "blocks": prep["blocks"],
                                           "regions": prep["regions"], "params": self._erase_params()}
         return {
@@ -1956,10 +1962,23 @@ class PDFLayoutRenderer:
             "blocks": prep["blocks"],                # (dx0, dy0, dx1, dy1, text, block, style)
             "regions": prep["regions"],
             "erase_ids": None if erase_ids is None else set(erase_ids),
-            "healed": healed if (keep_original or erased_path is None) else None,
+            "healed": healed if keep_healed else None,
             "original": img if keep_original else None,
             "erased_path": erased_path,
         }
+
+    async def flush_erased(self):
+        """Wait for the background PNG writes (D1); a page whose write failed is not kept for P4."""
+        pending, self._pending_saves = self._pending_saves, {}
+        for page_num, fut in pending.items():
+            if fut.cancelled():
+                self.erased_meta.pop(page_num, None)
+                continue
+            try:
+                await fut
+            except Exception as e:
+                logger.warning(f"[Render] erased page {page_num} not kept: {e}")
+                self.erased_meta.pop(page_num, None)
 
     def _erase_params(self):
         return (self.ink_thresh, self.dilate_iter, round(self.max_stroke_ratio, 4))
@@ -2022,16 +2041,25 @@ class PDFLayoutRenderer:
         _rstat("draw_save", time.time() - t)
         return temp_path
 
-    async def render_single_page_to_temp(self, page_data, src_page, translated_text_map, temp_dir, sem):
+    async def render_single_page_to_temp(self, page_data, src_page, translated_text_map, temp_dir, sem,
+                                         keep_erased: bool = True):
         """
         Renders a single page using high-fidelity inpainting and CJK text layout, saving it to a temp JPEG file.
-        Returns the path to the temp JPEG file. Also leaves erased_<n>.png in temp_dir (P4).
+        Returns the path to the temp JPEG file. keep_erased: also write erased_<n>.png in temp_dir,
+        in the background (P4 / D1); call flush_erased() before using those files.
         """
         t_page = time.time()
-        erased = await self.erase_page(page_data, src_page, translated_text_map, sem, save_dir=temp_dir)
+        erased = await self.erase_page(page_data, src_page, translated_text_map, sem,
+                                       save_dir=temp_dir if keep_erased else None)
         temp_path = await self.letter_page(erased, src_page, translated_text_map, temp_dir)
         _rstat("page_total", time.time() - t_page)
         return temp_path
+
+
+def _save_erased_png(img: Image.Image, path: str):
+    t = time.time()
+    img.save(path, format="PNG", compress_level=1)
+    _rstat("erased_save", time.time() - t)
 
 
 RESTORE_PAD = 6   # px around an erased block that is put back when its translation is empty
