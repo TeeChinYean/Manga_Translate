@@ -442,3 +442,11 @@
 - 保留：export_onnx.py（导出 ONNX 模型用）、EasyOCR、韩文 / 英文路线。
 - 相关测试：test/test_dead_code_removal.py
 - 状态：Done
+
+### [Translate] 关闭 Qwen 思考模式（P1）
+- 说明：所有发给本地 LLM 的请求都带 `chat_template_kwargs: {"enable_thinking": false}`。原来流式解析只保留 `delta.content`，模型若在思考，思考 token 照样花时间却看不到。
+- 涉及文件/模块：core/engine.py（`_call_turbovec_llm_raw`、`_NO_THINK_OK`、`_disable_no_think`）
+- 实现要点：发送的是副本，调用方的 payload 不变；服务器对这个字段回 400 时，同一请求去掉它再发一次，成功就记住以后都不带；其他原因的 400 照旧返回。
+- 验证：p1_token_check.py 对比开关前后的秒数、每句 token 数和译文（需在本机 llama-server 上跑）。
+- 相关测试：test/test_p1_thinking_off.py
+- 状态：Done（待本机实测）

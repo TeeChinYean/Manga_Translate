@@ -422,6 +422,15 @@ def _is_timeout(e: BaseException) -> bool:
     return isinstance(e, TimeoutError) or isinstance(e, getattr(httpx, "TimeoutException", ()))
 
 
+_NO_THINK_OK = True                         # flips to False if the server rejects the field (HTTP 400)
+_NO_THINK_KWARGS = {"enable_thinking": False}
+
+
+def _disable_no_think():
+    global _NO_THINK_OK
+    _NO_THINK_OK = False
+
+
 def _call_turbovec_llm_raw(payload: dict, timeout: float = 15.0):
     """
     Calls Turbovec OpenAI-compatible API endpoint (direct llama-server 18089 or Turbovec gateway 18088).
@@ -439,12 +448,24 @@ def _call_turbovec_llm_raw(payload: dict, timeout: float = 15.0):
     # Prioritize 18089 direct llama-server for speed, fallback to 18088 gateway
     endpoints = [LLAMA_SERVER_DIRECT_URL, TURBOVEC_API_URL]
 
+    # P1: never let Qwen "think" before answering. Hidden reasoning tokens cost generation time
+    # but _stream_chat drops them (only delta.content is kept). A copy, so callers keep theirs.
+    no_think = _NO_THINK_OK and "chat_template_kwargs" not in payload
+    send = dict(payload, chat_template_kwargs=dict(_NO_THINK_KWARGS)) if no_think else payload
+
     last_err = None
     for attempt in range(1, 4):
         last_err = None
         for url in endpoints:
             try:
-                status, data = _stream_chat(url, payload, headers, timeout)
+                status, data = _stream_chat(url, send, headers, timeout)
+                if status == 400 and no_think:
+                    # Maybe this server rejects chat_template_kwargs: ask once without it
+                    status, data = _stream_chat(url, payload, headers, timeout)
+                    if status == 200:
+                        _disable_no_think()
+                        logger.warning("[Turbovec LLM] server rejected chat_template_kwargs; "
+                                       "sending requests without it from now on")
                 _TLS.last_status = status
                 if status == 200:
                     return data
