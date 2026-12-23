@@ -1,0 +1,66 @@
+# Dependencies for the web app (pdf_translate/). uv reads this file; uv.lock pins the versions.
+#   uv sync                       # base: web app, PDF, ONNX (detector / LaMa / RapidOCR), images
+#   uv sync --extra ocr           # + MangaOCR / EasyOCR (PyTorch; CUDA build on Windows)
+#   uv sync --group dev           # + pytest / ruff, to run test/
+# pdf_translate/requirements.txt is exported from uv.lock for pip users.
+[project]
+name = "manga-translate"
+version = "0.1.0"
+description = "Local manga PDF translation (detect, OCR, translate, erase, letter)"
+readme = "README.md"
+requires-python = ">=3.10,<3.13"   # rapidocr-onnxruntime has no release for 3.13 yet
+dependencies = [
+    "fastapi>=0.100.0",
+    "uvicorn>=0.22.0",
+    "jinja2>=3.1.2",
+    "python-multipart>=0.0.6",
+    "httpx>=0.24.1",
+    "watchfiles>=0.19.0",
+    "pymupdf>=1.24.3,<3",          # "import pymupdf" (the old "fitz" name is deprecated)
+    "opencv-python>=4.7.0.72",
+    "pillow>=9.5.0",
+    "openpyxl>=3.1",               # Excel proofreading script (export + re-insert)
+    "numpy>=1.24.0",
+    "scipy>=1.10.0",
+    "scikit-image>=0.20.0",
+    # ONNX Runtime (Comic-Text-Detector & LaMa): DirectML build on Windows, CPU build elsewhere
+    "onnxruntime-directml>=1.15.0; sys_platform == 'win32'",
+    "onnxruntime>=1.15.0; sys_platform != 'win32'",
+    "rapidocr-onnxruntime>=1.2.0", # PaddleOCR ONNX engine (multi-language OCR)
+    "psutil",
+]
+
+[project.optional-dependencies]
+# Japanese OCR (main engine) and the EasyOCR fallback; both need PyTorch
+ocr = [
+    "manga-ocr>=0.1.14",
+    "easyocr>=1.7.0",
+    "torch",
+    "torchvision",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.6",
+    "httpx>=0.24.1",
+]
+
+[tool.uv]
+package = false   # an application, not a library: nothing is built or installed from this folder
+
+# Windows: PyTorch from the CUDA 11.8 index, so "uv sync --extra ocr" keeps the GPU build
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu118", marker = "sys_platform == 'win32'" }]
+torchvision = [{ index = "pytorch-cu118", marker = "sys_platform == 'win32'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu118"
+url = "https://download.pytorch.org/whl/cu118"
+explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["test"]
+
+[tool.ruff]
+extend-exclude = ["test"]

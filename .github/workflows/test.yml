@@ -1,0 +1,23 @@
+# Runs ruff and the test/ suite on every push and pull request.
+# No models and no GPU are needed: LaMa falls back to Telea, the LLM and OCR are stubbed.
+name: test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: System packages (OpenCV runtime, CJK font for the lettering tests)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 fonts-wqy-zenhei
+      - uses: astral-sh/setup-uv@v6
+      - name: Install (base + dev, from uv.lock)
+        run: uv sync --frozen --group dev --python 3.11
+      - name: Lint
+        run: uv run --frozen ruff check --isolated --select F pdf_translate
+      - name: Tests
+        run: uv run --frozen pytest test -q

@@ -59,6 +59,9 @@ pdf_translate/data/terms/*.auto.json
 pdf_translate/data/gpu_model_vram.json
 pdf_translate/data/llm_vram_best.json
 
+# Pytest cache
+.pytest_cache/
+
 # Isolated CUDA test environment (scratch/setup_cuda_venv.bat)
 .venv-cuda/
 .venv-torch/
@@ -74,8 +77,6 @@ tests/
 pdf_translate/test_*.py
 pre_commit_check.bat
 
-# Local test suite (not published)
-test/
 
 # Generated working docs (not published)
 project-map.md

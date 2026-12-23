@@ -520,3 +520,9 @@
 - 涉及文件/模块：core/engine.py、core/local_translator.py、core/lama_worker.py、core/manga_worker.py、core/extractor.py、download_model.py、main.py
 - 相关测试：test/test_cleanup.py
 - 状态：Done
+
+### [Repo] 测试进 repo、GitHub Actions、uv 锁版本（2026-12-23）
+- 说明：test/（90 个测试，不需要模型和 GPU）不再被 .gitignore 排除；私人的 tests/ 仍不上传。`.github/workflows/test.yml` 每次 push / PR 在 Ubuntu + Python 3.11 跑 ruff（F 类）和全部测试。依赖改由 `pyproject.toml` + `uv.lock` 管理（基本 / `ocr` 选装 / `dev` 三组，Windows 的 torch 指向 CUDA 11.8 源），`pdf_translate/requirements.txt` 改成由 uv.lock 导出的固定版本，pip 照样能用。Python 限 3.10–3.12（rapidocr-onnxruntime 还没有 3.13 版）。
+- 待办：uv.lock 还没有 PyTorch / MangaOCR / EasyOCR（雲端連不到 PyTorch 源），第一次在筆電上 `uv sync --extra ocr` 或 `uv lock` 后提交更新的 uv.lock，再重新导出 requirements.txt。
+- 涉及文件/模块：pyproject.toml、uv.lock、.github/workflows/test.yml、.gitignore、README.md、pdf_translate/requirements.txt、test/
+- 状态：Done（鎖檔的 PyTorch 部分待補）

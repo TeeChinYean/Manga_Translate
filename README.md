@@ -141,9 +141,25 @@ flowchart TD
 > 显存提示：本项目自动启动 llama-server 时把上下文限制为 8192（环境变量 `PDF_LLM_MAX_CTX` 可改），剩下的显存留给 LaMa / OCR。如果 llama-server 已经由 `qwen_turbovec_rag` 先启动，就沿用它的上下文（默认用 `--fit` 把显存加到只剩约 200 MB）；想用 8k，先关掉它再启动本项目。需要较新的 `qwen_turbovec_rag`（支持 `LLM_MAX_CTX`），旧版会忽略这个限制。
 
 ### 1. 安装环境
-电脑需要先装好 Python 3.10+，拉取项目并安装依赖：
+电脑需要先装好 Python 3.10–3.12（rapidocr-onnxruntime 还没有 3.13 版），拉取项目并安装依赖。
+
+用 [uv](https://docs.astral.sh/uv/)（推荐，版本由 `uv.lock` 固定）：
+```bash
+uv sync --extra ocr      # Windows 会装 CUDA 11.8 版的 PyTorch
+```
+第一次在能连到 download.pytorch.org 的电脑上执行时，uv 会把 PyTorch / MangaOCR / EasyOCR 补进 `uv.lock`，请把更新后的 `uv.lock` 一起提交。
+
+或者用 pip（`requirements.txt` 由 `uv.lock` 导出）：
 ```bash
 pip install -r pdf_translate/requirements.txt
+```
+
+用 uv 时，启动前先启用 `.venv`（`.venv\Scripts\activate`），或用 `uv run python pdf_translate/main.py`。
+
+### 测试
+```bash
+uv sync --group dev
+uv run pytest test -q        # 不需要模型和 GPU；GitHub Actions 每次 push 也会跑
 ```
 
 ### 2. 一键启动
