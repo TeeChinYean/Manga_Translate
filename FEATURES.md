@@ -496,3 +496,21 @@
 - 涉及文件/模块：core/renderer.py（`erase_page(keep_healed)`、`flush_erased()`、`_save_erased_png`、`render_single_page_to_temp(keep_erased)`）、main.py（`ram_allows_mb`、`ERASED_PAGE_MB`、`ERASED_RAM_RESERVE_MB`、`start_erase_ahead`、`render_page`、流水线结束时 `flush_erased`）
 - 相关测试：test/test_p3_erase_split.py（内存 / 磁盘两条路结果相同、PNG 没写完排字已完成、不保留结果时不写 PNG）
 - 状态：Done
+
+### [Output] ZIP 里的页面 JPEG 不再压缩（D2）
+- 说明：JPEG 本身已压缩，deflate 只再省约 7%，却要 ~16 ms/页（30 页 ~492 ms → ~30 ms，雲端實測）。页面 JPEG 用 ZIP_STORED；xlsx / json 照旧压缩。
+- 涉及文件/模块：main.py（worker 里的 write_zip）
+- 相关测试：test/test_data_movement.py
+- 状态：Done
+
+### [Editor] 框编辑器和它的重绘不再重新上传 PDF（D3）
+- 说明：原始 PDF 跟上次结果一起保留（data/cache/last_result/<task>/source.pdf，能硬链接就不复制）。打开编辑器、只重绘改动页时，网页不再发送整本 PDF；服务器说结果已过期（409）时，打开编辑器会自动改回上传。下一次翻译开始或清理缓存时一起删除。
+- 涉及文件/模块：main.py（`link_or_copy`、`kept_source_pdf`、`store_last_result(source=)`、`edit_open`、`upload_pdf_file` 的 file 可省略）、templates/index.html（beOpen、runTask）
+- 相关测试：test/test_data_movement.py
+- 状态：Done
+
+### [Upload] 上传时顺便算 MD5（D4）
+- 说明：worker 原来要把 PDF 从磁盘再读一遍算 MD5（100 MB 约 156 ms）。现在上传时用已在内存里的内容算好，随任务传给 worker；没带时照旧读文件。
+- 涉及文件/模块：main.py（`upload_pdf_file`、worker 的 pdf_hash）
+- 相关测试：test/test_data_movement.py
+- 状态：Done

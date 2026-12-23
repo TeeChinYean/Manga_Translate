@@ -868,7 +868,8 @@
 
             // Assemble Form with tuned inpainting & typography parameters
             const formData = new FormData();
-            formData.append('file', selectedFile);
+            // D3: a re-render of the last result uses the PDF the server kept -> no upload
+            if (!extraFields.base_task_id) formData.append('file', selectedFile);
             formData.append('source_lang', srcLangSelect.value);
             formData.append('target_lang', 'Simplified Chinese');
             formData.append('page_range', document.getElementById('pageRange').value);
@@ -1500,10 +1501,16 @@
             }
             editBoxesBtn.disabled = true;
             try {
-                const fd = new FormData();
-                fd.append('file', selectedFile);
-                fd.append('task_id', review ? '' : (lastResultTaskId || ''));
-                const res = await fetch('/api/v1/edit/open', { method: 'POST', body: fd });
+                // D3: the server keeps the source PDF with the last result -> no upload;
+                // when that result is gone (409) the file is sent as before
+                const openEditor = async (withFile) => {
+                    const fd = new FormData();
+                    if (withFile) fd.append('file', selectedFile);
+                    fd.append('task_id', review ? '' : (lastResultTaskId || ''));
+                    return fetch('/api/v1/edit/open', { method: 'POST', body: fd });
+                };
+                let res = await openEditor(review || !lastResultTaskId);
+                if (res.status === 409) res = await openEditor(true);
                 const data = await res.json();
                 if (!res.ok) throw new Error(data.detail || '打开失败');
                 be.id = data.edit_id;

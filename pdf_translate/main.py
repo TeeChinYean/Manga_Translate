@@ -220,13 +220,33 @@ def drop_last_result() -> None:
         shutil.rmtree(d, ignore_errors=True)
 
 
-def store_last_result(task_id: str, pages: dict, data: dict, erased: dict = None) -> None:
+def link_or_copy(src: str, dst: str) -> None:
+    """Hard-link src to dst (no data is copied); copy when the file system can't link."""
+    if os.path.exists(dst):
+        os.remove(dst)
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copyfile(src, dst)
+
+
+def store_last_result(task_id: str, pages: dict, data: dict, erased: dict = None,
+                      source: dict = None) -> None:
     """Copy the rendered pages into their own folder (the render temp dir is deleted at task end)
     and replace the previous result. erased (P4): {page: renderer erased_meta entry}; the erased
-    PNGs are kept too, so an edit that only changes the lettering does not erase again."""
+    PNGs are kept too, so an edit that only changes the lettering does not erase again.
+    source (D3): {"pdf_path", "pdf_md5", "filename"}; the source PDF is kept as source.pdf so the
+    box editor and its re-render do not upload the whole PDF again."""
     old_dir = last_result.get("dir")
     new_dir = os.path.join(LAST_RESULT_DIR, task_id)
     os.makedirs(new_dir, exist_ok=True)
+    kept_source = {}
+    if source and source.get("pdf_path") and os.path.exists(source["pdf_path"]):
+        dst = os.path.join(new_dir, "source.pdf")
+        if os.path.abspath(source["pdf_path"]) != os.path.abspath(dst):
+            link_or_copy(source["pdf_path"], dst)
+        kept_source = {"source_pdf": dst, "pdf_md5": source.get("pdf_md5", ""),
+                       "filename": source.get("filename", "")}
     kept = {}
     for p, src in pages.items():
         if not os.path.exists(src):
@@ -246,9 +266,17 @@ def store_last_result(task_id: str, pages: dict, data: dict, erased: dict = None
         kept_erased[int(p)] = dict(meta, path=dst)
     last_result.clear()
     last_result.update({"task_id": task_id, "dir": new_dir, "pages": kept, "data": dict(data),
-                        "erased": kept_erased})
+                        "erased": kept_erased, **kept_source})
     if old_dir and os.path.abspath(old_dir) != os.path.abspath(new_dir):
         shutil.rmtree(old_dir, ignore_errors=True)
+
+
+def kept_source_pdf(task_id: str) -> str:
+    """D3: path of the source PDF kept with result `task_id`, or "" when that result is gone."""
+    if not task_id or last_result.get("task_id") != task_id:
+        return ""
+    path = last_result.get("source_pdf", "")
+    return path if path and os.path.exists(path) else ""
 
 
 DOWNLOAD_MEDIA_TYPES = {
@@ -605,7 +633,8 @@ async def translation_worker():
                         hasher.update(chunk)
                 return hasher.hexdigest()
             
-            pdf_hash = await asyncio.to_thread(get_pdf_hash, pdf_path)
+            # D4: the upload already hashed the bytes it received; read the file only as a fallback
+            pdf_hash = task.get("pdf_md5") or await asyncio.to_thread(get_pdf_hash, pdf_path)
             layout_data = []
             total_selected_pages = len(selected_pages)
 
@@ -1212,7 +1241,8 @@ async def translation_worker():
                     for page_num in range(1, actual_total_pages + 1):
                         if page_num in temp_paths and os.path.exists(temp_paths[page_num]):
                             arcname = f"page_{page_num:03d}.jpg"
-                            zip_f.write(temp_paths[page_num], arcname)
+                            # D2: JPEG does not compress further (deflate: ~16 ms/page for ~7%)
+                            zip_f.write(temp_paths[page_num], arcname, compress_type=zipfile.ZIP_STORED)
                     if xlsx_path and os.path.exists(xlsx_path):
                         zip_f.write(xlsx_path, os.path.basename(xlsx_path))
                     if os.path.exists(output_json_path):
@@ -1230,7 +1260,9 @@ async def translation_worker():
                     keep_erased = dict(base_result["erased"]) if base_result else {}
                     keep_erased.update(renderer.erased_meta)   # pages rendered now replace older ones
                     await asyncio.to_thread(store_last_result, task_id, dict(temp_paths),
-                                            {ep["page"]: ep for ep in edit_pages}, keep_erased)
+                                            {ep["page"]: ep for ep in edit_pages}, keep_erased,
+                                            {"pdf_path": pdf_path, "pdf_md5": pdf_hash,
+                                             "filename": task.get("filename", "")})
                 except Exception as keep_err:
                     logger.warning(f"[Editor] could not keep the result for later edits: {keep_err}")
                     drop_last_result()
@@ -1345,15 +1377,29 @@ def render_edit_page_png(pdf_path: str, page_num: int, max_px: int = MAX_EDIT_PA
 
 
 @app.post("/api/v1/edit/open")
-async def edit_open(file: UploadFile = File(...), task_id: str = Form("")):
-    """Upload the source PDF once for the box editor; returns edit_id.
+async def edit_open(file: UploadFile = File(None), task_id: str = Form("")):
+    """Open the box editor on the source PDF; returns edit_id.
+    Without `file` (D3) the PDF kept with result `task_id` is used, so nothing is uploaded;
+    409 when that result is gone (the page then sends the file).
     base_available: the server still has the rendered pages of result `task_id`, so an edit can
     re-render only the changed pages."""
-    if not (file.filename or "").lower().endswith(".pdf"):
+    kept = ""
+    if file is None or not file.filename:
+        kept = kept_source_pdf(task_id.strip())
+        if not kept:
+            raise HTTPException(status_code=409, detail="上一次的翻译结果已过期，请重新选择 PDF。")
+    elif not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are supported.")
     close_edit_sessions()
     edit_id = uuid.uuid4().hex[:10]
     path = os.path.join(UPLOAD_DIR, f"edit_{edit_id}.pdf")
+    if kept:
+        await asyncio.to_thread(link_or_copy, kept, path)
+        doc = fitz.open(path)
+        total = len(doc)
+        doc.close()
+        edit_sessions[edit_id] = {"pdf_path": path, "total_pages": total}
+        return {"edit_id": edit_id, "total_pages": total, "base_available": True}
     data = await file.read()
     # Validate in memory BEFORE writing: on Windows a failed fitz.open(path) can keep the file
     # locked (WinError 32), which left a broken edit_*.pdf behind (B39).
@@ -1542,7 +1588,7 @@ async def _load_corrections(xlsx: UploadFile, pdf: UploadFile):
 
 @app.post("/api/v1/translate/upload")
 async def upload_pdf_file(
-    file: UploadFile = File(...),
+    file: UploadFile = File(None),
     source_lang: str = Form(...),
     target_lang: str = Form("Simplified Chinese"),
     page_range: str = Form(""),
@@ -1566,8 +1612,14 @@ async def upload_pdf_file(
     Uploads the raw PDF file, assigns uuid, applies custom tuning parameters, and queues the task.
     With `corrections` (the Excel script of an earlier run, edited by the user) the task
     re-inserts those translations into the same PDF instead of translating again.
+    Without `file` (D3), a box-editor re-render (`corrections_json` + `base_task_id`) uses the
+    PDF kept with that result.
     """
-    if not file.filename.endswith(".pdf"):
+    reuse_source = file is None or not file.filename
+    if reuse_source:
+        if corrections is not None or not (corrections_json or "").strip() or not (base_task_id or "").strip():
+            raise HTTPException(status_code=400, detail="请选择 PDF 文件。")
+    elif not file.filename.endswith(".pdf"):
         return {"error": "Invalid format. Only PDF files are supported."}
 
     correction_rows = None
@@ -1603,22 +1655,34 @@ async def upload_pdf_file(
             base = base_task_id.strip()
 
     task_id = str(uuid.uuid4())
-    temp_filename = f"source_{task_id}_{file.filename}"
+    if reuse_source:
+        kept = kept_source_pdf(base)
+        if not kept:
+            raise HTTPException(status_code=409, detail="上一次的翻译结果已过期（服务器已清理），请重新翻译，或在编辑器里重绘全部页。")
+        filename, pdf_md5 = last_result.get("filename") or "source.pdf", last_result.get("pdf_md5", "")
+    else:
+        filename, pdf_md5 = file.filename, ""
+    temp_filename = f"source_{task_id}_{filename}"
     temp_filepath = os.path.join(UPLOAD_DIR, temp_filename)
-    
+
     try:
-        with open(temp_filepath, "wb") as f:
+        if reuse_source:
+            await asyncio.to_thread(link_or_copy, kept, temp_filepath)   # D3: no upload, no copy
+        else:
             content = await file.read()
-            f.write(content)
+            pdf_md5 = hashlib.md5(content).hexdigest()   # D4: no second full read in the worker
+            with open(temp_filepath, "wb") as f:
+                f.write(content)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to write file on disk: {e}")
-        
+
     task_metadata = {
         "task_id": task_id,
         "pdf_path": temp_filepath,
+        "pdf_md5": pdf_md5,
         "source_lang": source_lang,
         "target_lang": target_lang,
-        "filename": file.filename,
+        "filename": filename,
         "page_range": page_range,
         "force_retranslate": force_retranslate,
         "ink_thresh": ink_thresh,
