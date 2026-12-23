@@ -1286,15 +1286,18 @@ class HighPerformanceTranslationEngine:
                             + "\n"
                         )
                     
+                    # P2: short per-batch keys 1..n (fewer output tokens than block indices),
+                    # mapped back to the block index when the answer is parsed
+                    local_ids = {str(n): idx for n, idx in enumerate(chunk_indices, start=1)}
                     prompt_lines = ["以下是同一场景下的连续日语漫画台词，请根据连续对话上下文将其翻译为最自然流畅、符合角色语气性格的中文台词："]
-                    for idx in chunk_indices:
+                    for key, idx in local_ids.items():
                         raw_t = blocks[idx].get("cleaned_text", "").strip()
-                        prompt_lines.append(f"ID: {idx} | 原文: {raw_t}")
+                        prompt_lines.append(f"ID: {key} | 原文: {raw_t}")
                     if glossary_prompt:
                         prompt_lines.append(glossary_prompt)
                     if extra_hint:
                         prompt_lines.append(extra_hint)
-                    prompt_lines.append("\n请严格返回一个合法的 JSON 对象，键为传入的 ID，值为对应的纯中文翻译文本。例如：{\"0\": \"你好！\", \"1\": \"今天天气真好\"}")
+                    prompt_lines.append("\n请严格返回一个合法的 JSON 对象，键为传入的 ID，值为对应的纯中文翻译文本。例如：{\"1\": \"你好！\", \"2\": \"今天天气真好\"}")
                     user_prompt = "\n".join(prompt_lines)
                     
                     system_prompt = MANGA_SYSTEM_PROMPT
@@ -1307,7 +1310,7 @@ class HighPerformanceTranslationEngine:
                         ],
                         "temperature": 0.4 if extra_hint else 0.2,
                         "max_tokens": _batch_max_tokens(len(chunk_indices)),
-                        "response_format": _batch_response_format(chunk_indices)
+                        "response_format": _batch_response_format(list(local_ids))
                     }
                     
                     batch_llm_success = False
@@ -1326,8 +1329,8 @@ class HighPerformanceTranslationEngine:
                                 parsed = json.loads(reply)
                                 for k, v in parsed.items():
                                     try:
-                                        k_int = int(k)
-                                        if k_int in chunk_indices and v and isinstance(v, str):
+                                        k_int = local_ids.get(str(k).strip())
+                                        if k_int is not None and v and isinstance(v, str):
                                             clean_v = _clean_output(v)
                                             if any('\u4e00' <= c <= '\u9fff' for c in clean_v):
                                                 results[k_int] = clean_v

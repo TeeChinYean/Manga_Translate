@@ -450,3 +450,10 @@
 - 验证：p1_token_check.py 对比开关前后的秒数、每句 token 数和译文（需在本机 llama-server 上跑）。
 - 相关测试：test/test_p1_thinking_off.py
 - 状态：Done（待本机实测）
+
+### [Translate] 批次翻译改用 1..n 短编号（P2）
+- 说明：每批发给 LLM 的台词编号从「整本书里的块序号」改成 1..n，JSON 键更短，模型每行少输出几个 token；解析时再对应回原来的块。
+- 涉及文件/模块：core/engine.py（`translate_batch` 的提示词、`response_format`、结果解析）
+- 实现要点：键不在本批里的回答直接忽略；拆半重试和单句 / Google 兜底流程不变。
+- 相关测试：test/test_p2_local_ids.py
+- 状态：Done
