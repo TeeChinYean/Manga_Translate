@@ -156,9 +156,9 @@ def resolve_pipeline_mode(mode: str, n_pages: int) -> str:
     
 DEFAULT_PIPELINE_MODE = os.getenv("PIPELINE_MODE", "auto")
 DEFAULT_CONTEXT_CHUNK = 12  # Japanese lines per LLM call in 'serial' mode
-RENDER_CONCURRENCY = max(1, int(os.getenv("RENDER_CONCURRENCY", "3")))
+RENDER_CONCURRENCY = max(1, int(os.getenv("RENDER_CONCURRENCY", "3")))  # pages rendered at once (all modes)
 # P3: in 'overlap' mode erase pages while the LLM translates (ERASE_AHEAD=0 = old behaviour)
-ERASE_AHEAD = os.getenv("ERASE_AHEAD", "1") != "0"  # pages rendered at once (all modes)
+ERASE_AHEAD = os.getenv("ERASE_AHEAD", "1") != "0"
 # stream/overlap: translate once this many lines are buffered (0 = old per-page behaviour)
 # = one LLM call: the LLM starts as soon as the first 12 lines are extracted (180 held it ~30 pages)
 DEFAULT_STREAM_BATCH_LINES = max(0, int(os.getenv("TRANSLATE_BATCH_LINES", str(DEFAULT_CONTEXT_CHUNK))))
