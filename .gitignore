@@ -76,3 +76,10 @@ pre_commit_check.bat
 
 # Local test suite (not published)
 test/
+
+# Generated working docs (not published)
+project-map.md
+Function.md
+Bug.md
+Environment.md
+file.md
