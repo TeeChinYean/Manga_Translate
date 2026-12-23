@@ -844,6 +844,32 @@ def _is_noise(text: str) -> bool:
             return True
     return False
 
+def will_translate(text: str, source_lang: str = "Japanese") -> bool:
+    """True when translate_batch would try to translate this OCR text (mirrors its step 1 and,
+    for Japanese, the Qwen selection). Used to erase bubbles before the translation is back
+    (P3); a guess that ends up untranslated is put back by the renderer."""
+    orig = (text or "").strip()
+    if orig and orig in _PROPER_NOUNS:
+        return True
+    raw = _clean_input(orig)
+    if not raw:
+        return False
+
+    def _letters(t):
+        return any(c.isalpha() or '\u3040' <= c <= '\u30ff' or '\u4e00' <= c <= '\u9fff' for c in t)
+
+    if len(raw) < 2 and not _has_cjk(raw):
+        # skipped by step 1, but Qwen (Japanese) or OPUS-MT (English/other) may still get it
+        if source_lang == "Japanese":
+            return _letters(raw)
+        return source_lang != "Korean"
+    if _is_noise(raw):
+        return False
+    if raw.isdigit() and len(raw) <= 4:
+        return True
+    return _letters(raw) if source_lang == "Japanese" else True
+
+
 def _google_translate_one(text: str, src: str, tgt: str = "zh-CN") -> str:
     """Call the free Google Translate API endpoint (timed into the batch breakdown)."""
     t0 = time.time()

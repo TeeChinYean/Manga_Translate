@@ -457,3 +457,17 @@
 - 实现要点：键不在本批里的回答直接忽略；拆半重试和单句 / Google 兜底流程不变。
 - 相关测试：test/test_p2_local_ids.py
 - 状态：Done
+
+### [Pipeline] 擦字提前到翻译期间（P3，overlap 模式）
+- 说明：擦字只需要知道「哪些框会被翻译」，不需要译文内容。现在 overlap 模式在提取结束、OCR 卸载后，马上在后台擦所有页，LLM 同时继续翻译；译文回来后每页只剩排字（约 40 ms/页）。原来要等全部翻译完才开始擦字。
+- 涉及文件/模块：core/engine.py（新增 `will_translate()`，按 translate_batch 的规则判断会不会翻）、core/renderer.py（`render_single_page_to_temp` 拆成 `erase_page()` + `letter_page()`，原函数保留且输出逐像素相同；`_build_masks` 新增 `erase_ids` 和每框区域；`_lama_inpaint(cpu_only)`、`_get_lama_cpu_session()`、`_load_onnx_lama()`）、main.py（`start_erase_ahead`、`render_page`、`unload_ocr_models`、`ERASE_AHEAD`）
+- 实现要点：
+  - GPU LaMa 仍然不和 LLM 同时用显存（B28），提前擦字改用 ONNX CPU LaMa（lama_fp32.onnx）；只在 LaMa 本来就是 CPU 时才用主 session
+  - 猜会翻译但最后没译出来的框，用原图把那块贴回去（保持 B8：没翻的气泡保持原样）
+  - 有框译出来却没被提前擦（猜漏），这一页自动改走原来的完整重绘
+  - 擦好的页存成 erased_<页>.png（临时目录，任务结束删除），内存里不留整页图
+  - 并发受 RENDER_CONCURRENCY 和 LAMA_PARALLEL 限制；取消或出错时停止剩余擦字
+  - `ERASE_AHEAD=0` 恢复原来的顺序（方便 A/B）；serial、overlap_render、校对回填、框编辑器重绘不受影响
+- 相关测试：test/test_p3_erase_split.py、test/test_p3_pipeline.py（stub 提取 + stub LLM 跑真实 worker：erase_ahead_done 早于 translate_done，输出 PDF 与 ERASE_AHEAD=0 相同）
+- 风险：GPU LaMa 机器上，提前擦字用的是 ONNX 输出（与 torch 输出 PSNR 中位 20.8 dB，之前对比图判断画质相当）；多一个 ONNX LaMa 在内存里
+- 状态：Done（待本机用 scratch/bench_modes.py 1-30 页实测）

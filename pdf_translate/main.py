@@ -156,7 +156,9 @@ def resolve_pipeline_mode(mode: str, n_pages: int) -> str:
     
 DEFAULT_PIPELINE_MODE = os.getenv("PIPELINE_MODE", "auto")
 DEFAULT_CONTEXT_CHUNK = 12  # Japanese lines per LLM call in 'serial' mode
-RENDER_CONCURRENCY = max(1, int(os.getenv("RENDER_CONCURRENCY", "3")))  # pages rendered at once (all modes)
+RENDER_CONCURRENCY = max(1, int(os.getenv("RENDER_CONCURRENCY", "3")))
+# P3: in 'overlap' mode erase pages while the LLM translates (ERASE_AHEAD=0 = old behaviour)
+ERASE_AHEAD = os.getenv("ERASE_AHEAD", "1") != "0"  # pages rendered at once (all modes)
 # stream/overlap: translate once this many lines are buffered (0 = old per-page behaviour)
 # = one LLM call: the LLM starts as soon as the first 12 lines are extracted (180 held it ~30 pages)
 DEFAULT_STREAM_BATCH_LINES = max(0, int(os.getenv("TRANSLATE_BATCH_LINES", str(DEFAULT_CONTEXT_CHUNK))))
@@ -627,6 +629,36 @@ async def translation_worker():
                 if lama_preload is None:
                     lama_preload = asyncio.ensure_future(asyncio.to_thread(preload_lama))
                 return lama_preload
+
+            # P3: erase the bubbles of every extracted page while the LLM is still translating
+            # ('overlap' mode). Erasing needs no translated text, only which blocks will be
+            # translated; a guessed block that stays untranslated is put back by letter_page().
+            # GPU LaMa must not run beside the LLM (B28), so the ONNX CPU LaMa does it then.
+            erase_ahead = {}            # page_num -> future of renderer.erase_page(...)
+            erase_slots = asyncio.Semaphore(RENDER_CONCURRENCY)
+
+            def start_erase_ahead(pages):
+                from core.engine import will_translate
+                cpu_lama = lama_uses_gpu()
+
+                async def _erase(page, ids):
+                    async with erase_slots:
+                        return await renderer.erase_page(
+                            page, src_doc[page["page_num"] - 1], translated_text_map, render_sem,
+                            erase_ids=ids, cpu_lama=cpu_lama, save_dir=temp_dir, keep_original=False)
+
+                for page in pages:
+                    if page["page_num"] in erase_ahead:
+                        continue
+                    ids = {b["id"] for b in page.get("blocks", []) if will_translate(b.get("text", ""), source_lang)}
+                    erase_ahead[page["page_num"]] = asyncio.ensure_future(_erase(page, ids))
+                if erase_ahead:
+                    async def _mark_erased():
+                        await asyncio.gather(*erase_ahead.values(), return_exceptions=True)
+                        _mark("erase_ahead_done")
+                    asyncio.ensure_future(_mark_erased())
+                logger.info(f"[Pipeline] erasing {len(erase_ahead)} page(s) ahead of translation "
+                            f"({'CPU' if cpu_lama else 'main'} LaMa)")
             render_tasks = {}
             src_doc = fitz.open(pdf_path)
             
@@ -786,15 +818,23 @@ async def translation_worker():
                 nonlocal rendered_count
                 p_num = page["page_num"]
                 src_page = src_doc[p_num - 1]
-                await start_lama_preload()  # no-op once loaded
-
-                dest_path = await renderer.render_single_page_to_temp(
-                    page_data=page,
-                    src_page=src_page,
-                    translated_text_map=translated_text_map,
-                    temp_dir=temp_dir,
-                    sem=render_sem
-                )
+                dest_path = None
+                if p_num in erase_ahead:   # P3: already erased, only the lettering is left
+                    try:
+                        erased = await erase_ahead[p_num]
+                        dest_path = await renderer.letter_page(erased, src_page, translated_text_map, temp_dir)
+                    except Exception as er_err:
+                        logger.warning(f"[Pipeline] page {p_num}: erase-ahead result unusable ({er_err}), full render")
+                        dest_path = None
+                if dest_path is None:
+                    await start_lama_preload()  # no-op once loaded
+                    dest_path = await renderer.render_single_page_to_temp(
+                        page_data=page,
+                        src_page=src_page,
+                        translated_text_map=translated_text_map,
+                        temp_dir=temp_dir,
+                        sem=render_sem
+                    )
 
                 if dest_path and os.path.exists(dest_path):
                     temp_paths[p_num] = dest_path
@@ -816,7 +856,9 @@ async def translation_worker():
                     from core.engine import restart_llm_if_evicted
                     if await asyncio.to_thread(restart_llm_if_evicted):
                         _mark("llm_restarted")
-                if not lama_uses_gpu():
+                if pipeline_mode == "overlap" and corrections is None and ERASE_AHEAD:
+                    start_erase_ahead(list(layout_data))
+                elif not lama_uses_gpu():
                     start_lama_preload()
                 logger.info(f"[Pipeline] OCR models released: {sorted(released or [])} "
                             "(GPU ones always; CPU ones only when RAM is low, see OCR_UNLOAD).")
@@ -982,6 +1024,9 @@ async def translation_worker():
             except Exception as ex:
                 logger.error(f"[Pipeline] Stage error: {ex}", exc_info=True)
                 raise Exception(f"流水线处理异常: {ex}")
+            finally:
+                for fut in erase_ahead.values():   # P3: nothing keeps erasing after a cancel / error
+                    fut.cancel()
 
             stage_times["total"] = round(time.time() - t_pipeline0, 1)
             total_metrics["pipeline_mode"] = pipeline_mode if requested_mode == pipeline_mode else f"{requested_mode}->{pipeline_mode}"

@@ -242,6 +242,29 @@ def _load_torch_lama():
         return None
 
 
+def _load_onnx_lama():
+    """lama_fp32.onnx / lama.onnx on CPU (ORT_DISABLE_ALL for FFC stability), or None."""
+    try:
+        import onnxruntime as ort
+        model_path = _lama_onnx_path() or os.path.join(_LAMA_ONNX_DIR, "lama.onnx")
+        if not os.path.exists(model_path):
+            logger.info(f"[LaMa] Model not found at {model_path}, using Telea diffusion fallback.")
+            return None
+        opts = ort.SessionOptions()
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+        opts.intra_op_num_threads = LAMA_THREADS
+        # LaMa runs on CPU to guarantee FFC DFT node numerical stability
+        t_load = time.time()
+        session = _OnnxLamaSession(ort.InferenceSession(
+            model_path, sess_options=opts, providers=['CPUExecutionProvider']))
+        _rstat("lama_load", time.time() - t_load, n=0)
+        logger.info(f"[LaMa] Loaded {os.path.basename(model_path)} on CPU with ORT_DISABLE_ALL")
+        return session
+    except Exception as e:
+        logger.warning(f"[LaMa] Failed to load LaMa session: {e}")
+        return None
+
+
 def _get_lama_session():
     """Singleton LaMa session: torch CUDA when LAMA_BACKEND=torch works, else lama.onnx on CPU
     (ORT_DISABLE_ALL for FFC stability)."""
@@ -253,25 +276,25 @@ def _get_lama_session():
     if _LAMA_SESSION is None:
         with _LAMA_SESSION_LOCK:
             if _LAMA_SESSION is None:
-                try:
-                    import onnxruntime as ort
-                    model_path = _lama_onnx_path() or os.path.join(_LAMA_ONNX_DIR, "lama.onnx")
-                    if os.path.exists(model_path):
-                        opts = ort.SessionOptions()
-                        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
-                        opts.intra_op_num_threads = LAMA_THREADS
-                        # LaMa runs on CPU to guarantee FFC DFT node numerical stability
-                        t_load = time.time()
-                        _LAMA_SESSION = _OnnxLamaSession(ort.InferenceSession(
-                            model_path, sess_options=opts, providers=['CPUExecutionProvider']))
-                        _rstat("lama_load", time.time() - t_load, n=0)
-                        logger.info(f"[LaMa] Loaded {os.path.basename(model_path)} on CPU with ORT_DISABLE_ALL")
-                    else:
-                        logger.info(f"[LaMa] Model not found at {model_path}, using Telea diffusion fallback.")
-                except Exception as e:
-                    logger.warning(f"[LaMa] Failed to load LaMa session: {e}")
-                    _LAMA_SESSION = None
+                _LAMA_SESSION = _load_onnx_lama()
     return _LAMA_SESSION
+
+
+_LAMA_CPU_SESSION = None
+
+
+def _get_lama_cpu_session():
+    """ONNX CPU LaMa even when the main backend is the GPU child: used to erase pages while the
+    LLM holds the GPU (P3). Reuses the main session when that already is the ONNX one."""
+    global _LAMA_CPU_SESSION
+    if isinstance(_LAMA_SESSION, _OnnxLamaSession):
+        return _LAMA_SESSION
+    if _LAMA_CPU_SESSION is None:
+        with _LAMA_SESSION_LOCK:
+            if _LAMA_CPU_SESSION is None:
+                _LAMA_CPU_SESSION = _load_onnx_lama()
+    return _LAMA_CPU_SESSION
+
 
 # ── Font config ────────────────────────────────────────────────────────────────
 # Manga lettering is a regular/medium weight, not bold: Chinese scanlations typically use
@@ -324,13 +347,14 @@ def _save_jpeg(img: Image.Image, path: str):
 
 def unload_models():
     """Cleans up memory/cache if needed."""
-    global _LAMA_SESSION
+    global _LAMA_SESSION, _LAMA_CPU_SESSION
     with _LAMA_SESSION_LOCK:
         if _LAMA_SESSION is not None:
             if hasattr(_LAMA_SESSION, "close"):
                 _LAMA_SESSION.close()   # GPU child process exits -> its VRAM is released (B29)
             del _LAMA_SESSION
             _LAMA_SESSION = None
+        _LAMA_CPU_SESSION = None
     try:
         import torch
         if torch.cuda.is_available() and torch.cuda.is_initialized():  # never create a CUDA context here (B29)
@@ -1098,14 +1122,16 @@ def _pick_better_fill(lama: np.ndarray, alt: np.ndarray, mask_bin: np.ndarray) -
     return out
 
 
-def _lama_inpaint(img_pil: Image.Image, mask_pil: Image.Image) -> Image.Image:
+def _lama_inpaint(img_pil: Image.Image, mask_pil: Image.Image, cpu_only: bool = False) -> Image.Image:
     """
     High-fidelity neural inpainting using LaMa ONNX (Fast Fourier Convolutions).
     Runs per masked region crop (not the whole page), so small bubbles are
     processed at native resolution without aspect distortion (BUG.md B2).
     Falls back gracefully to OpenCV Telea if LaMa is unavailable.
+    cpu_only: use the ONNX CPU session even when the GPU backend is configured (P3: erasing
+    while the LLM is translating on the GPU).
     """
-    session = _get_lama_session()
+    session = _get_lama_cpu_session() if cpu_only else _get_lama_session()
     if session is None:
         return _fast_telea_inpaint(img_pil, mask_pil)
 
@@ -1650,8 +1676,11 @@ class PDFLayoutRenderer:
         img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
         return img, scale
 
-    def _build_masks(self, img, scale, page_data, translated_text_map):
-        """Build Telea / LaMa masks and the list of blocks to draw (thread-safe, pure numpy)."""
+    def _build_masks(self, img, scale, page_data, translated_text_map, erase_ids=None):
+        """Build Telea / LaMa masks and the list of blocks to draw (thread-safe, pure numpy).
+        erase_ids: erase exactly these block ids instead of the ones that already have a
+        translation (P3: erasing before translation is done). "regions" maps every erased block
+        id to the rectangle its mask was drawn in, so an untranslated block can be put back."""
         page_num = page_data["page_num"]
         img_np = np.array(img)
         gray_np = cv2.cvtColor(img_np, cv2.COLOR_RGB2GRAY)
@@ -1662,11 +1691,15 @@ class PDFLayoutRenderer:
         has_telea_masks = False
         has_lama_masks = False
         blocks_to_render = []
+        regions = {}
 
         for block in page_data["blocks"]:
             block_id = block["id"]
             translated = translated_text_map.get((page_num, block_id), "").strip()
-            if not translated:
+            if erase_ids is not None:
+                if block_id not in erase_ids:
+                    continue
+            elif not translated:
                 continue
 
             bx0, by0, bx1, by1 = block["bbox"]
@@ -1699,8 +1732,10 @@ class PDFLayoutRenderer:
             if outlined is not None:
                 is_textured = True   # rim-aware ring says artwork -> LaMa, never Telea
             target = lama_mask_np if is_textured else telea_mask_np
+            rx0, ry0, rx1, ry1 = px0, py0, px1, py1
             if outlined is not None:
                 _merge_into(target, *outlined)
+                rx0, ry0, rx1, ry1 = min(rx0, outlined[0]), min(ry0, outlined[1]), max(rx1, outlined[2]), max(ry1, outlined[3])
             bm = _block_seg_mask(seg_full, px0, py0, px1, py1, seg_pad) if seg_full is not None else None
             if bm is not None:
                 # Detector text mask: whole glyphs incl. anti-aliased edges + furigana (B15).
@@ -1708,6 +1743,7 @@ class PDFLayoutRenderer:
                 # otherwise erases the art's dark lines too (white patch over patterns).
                 stroke_mask = _gate_by_seg(stroke_mask, seg_full, px0, py0, px1, py1)
                 _merge_into(target, *bm)
+                rx0, ry0, rx1, ry1 = min(rx0, bm[0]), min(ry0, bm[1]), max(rx1, bm[2]), max(ry1, bm[3])
             _merge_into(target, px0, py0, px1, py1, stroke_mask)
             if is_textured:
                 has_lama_masks = True
@@ -1719,6 +1755,7 @@ class PDFLayoutRenderer:
                      "orient": _source_orientation(seg_full, px0, py0, px1, py1),
                      "ink": _sample_text_ink(crop_rgb, target[py0:py1, px0:px1])}
             blocks_to_render.append((dx0, dy0, dx1, dy1, translated, block, style))
+            regions[block_id] = (int(rx0), int(ry0), int(rx1), int(ry1))
 
         if has_lama_masks:
             lama_mask_np = _solidify_holes(_peel_bright_border(gray_np, lama_mask_np))
@@ -1726,6 +1763,7 @@ class PDFLayoutRenderer:
             "blocks": blocks_to_render,
             "telea_mask": telea_mask_np if has_telea_masks else None,
             "lama_mask": lama_mask_np if has_lama_masks else None,
+            "regions": regions,
         }
 
     def _layout_translations(self, healed, blocks_to_render):
@@ -1876,25 +1914,19 @@ class PDFLayoutRenderer:
                     curr_y += lh
         return healed
 
-    async def render_single_page_to_temp(self, page_data, src_page, translated_text_map, temp_dir, sem):
-        """
-        Renders a single page using high-fidelity inpainting and CJK text layout, saving it to a temp JPEG file.
-        Returns the path to the temp JPEG file.
-        """
+    async def erase_page(self, page_data, src_page, translated_text_map, sem, erase_ids=None,
+                         cpu_lama: bool = False, save_dir=None, keep_original: bool = True):
+        """Stage 1 of a page render: rasterize, build masks, inpaint (Telea / LaMa).
+        Needs no translation text when erase_ids is given (P3: runs while the LLM translates).
+        save_dir: also write the erased page as erased_<n>.png (lossless) so the lettering can be
+        redone later without erasing again (P4). Returns the state letter_page() needs."""
         page_num = page_data["page_num"]
-        t_page = time.time()
         t = time.time()
-        img, scale = self._rasterize(src_page)
+        img, scale = self._rasterize(src_page)   # PyMuPDF is not thread-safe: stays on this thread
         _rstat("rasterize", time.time() - t)
         t = time.time()
-        prep = await asyncio.to_thread(self._build_masks, img, scale, page_data, translated_text_map)
+        prep = await asyncio.to_thread(self._build_masks, img, scale, page_data, translated_text_map, erase_ids)
         _rstat("masks", time.time() - t)
-        temp_path = os.path.join(temp_dir, f"page_{page_num}.jpg")
-
-        if not prep["blocks"]:
-            await asyncio.to_thread(_save_jpeg, img, temp_path)
-            _rstat("page_total", time.time() - t_page)
-            return temp_path
 
         healed = img
         if prep["telea_mask"] is not None:
@@ -1905,15 +1937,90 @@ class PDFLayoutRenderer:
             # Neural LaMa inpainting only for textured / dark regions (bounded by sem)
             t = time.time()
             async with sem:
-                healed = await asyncio.to_thread(_lama_inpaint, healed, Image.fromarray(prep["lama_mask"]))
+                healed = await asyncio.to_thread(_lama_inpaint, healed, Image.fromarray(prep["lama_mask"]), cpu_lama)
             _rstat("lama_page", time.time() - t)
 
+        erased_path = None
+        if save_dir and prep["blocks"]:
+            erased_path = os.path.join(save_dir, f"erased_{page_num}.png")
+            t = time.time()
+            await asyncio.to_thread(healed.save, erased_path, format="PNG", compress_level=1)
+            _rstat("erased_save", time.time() - t)
+        return {
+            "page_num": page_num,
+            "blocks": prep["blocks"],                # (dx0, dy0, dx1, dy1, text, block, style)
+            "regions": prep["regions"],
+            "erase_ids": None if erase_ids is None else set(erase_ids),
+            "healed": healed if (keep_original or erased_path is None) else None,
+            "original": img if keep_original else None,
+            "erased_path": erased_path,
+        }
+
+    async def letter_page(self, erased, src_page, translated_text_map, temp_dir):
+        """Stage 2 of a page render: draw the translations onto the erased page and save the JPEG.
+        A block that was erased but ended up untranslated gets its original pixels back.
+        Returns None when a translated block was not erased (caller renders the page in full)."""
+        page_num = erased["page_num"]
+        temp_path = os.path.join(temp_dir, f"page_{page_num}.jpg")
+        draw_blocks, restore_ids = [], []
+        for (dx0, dy0, dx1, dy1, _text, block, style) in erased["blocks"]:
+            text = translated_text_map.get((page_num, block["id"]), "").strip()
+            if text:
+                draw_blocks.append((dx0, dy0, dx1, dy1, text, block, style))
+            else:
+                restore_ids.append(block["id"])
+        if erased["erase_ids"] is not None:   # erased ahead of translation: was the guess complete?
+            for (p, bid), text in translated_text_map.items():
+                if p == page_num and text and str(text).strip() and bid not in erased["erase_ids"]:
+                    return None
+
+        original = erased.get("original")
+        if original is None and (restore_ids or not draw_blocks):
+            original, _ = self._rasterize(src_page)
+        if not draw_blocks:
+            await asyncio.to_thread(_save_jpeg, original, temp_path)
+            return temp_path
+
         def _finish():
-            self._draw_translations(healed, prep["blocks"])
+            healed = erased.get("healed")
+            healed = healed.copy() if healed is not None else Image.open(erased["erased_path"]).convert("RGB")
+            if restore_ids:
+                _restore_regions(healed, original, [erased["regions"][b] for b in restore_ids],
+                                 [erased["regions"][b[5]["id"]] for b in draw_blocks])
+            self._draw_translations(healed, draw_blocks)
             _save_jpeg(healed, temp_path)
 
         t = time.time()
         await asyncio.to_thread(_finish)
         _rstat("draw_save", time.time() - t)
+        return temp_path
+
+    async def render_single_page_to_temp(self, page_data, src_page, translated_text_map, temp_dir, sem):
+        """
+        Renders a single page using high-fidelity inpainting and CJK text layout, saving it to a temp JPEG file.
+        Returns the path to the temp JPEG file. Also leaves erased_<n>.png in temp_dir (P4).
+        """
+        t_page = time.time()
+        erased = await self.erase_page(page_data, src_page, translated_text_map, sem, save_dir=temp_dir)
+        temp_path = await self.letter_page(erased, src_page, translated_text_map, temp_dir)
         _rstat("page_total", time.time() - t_page)
         return temp_path
+
+
+RESTORE_PAD = 6   # px around an erased block that is put back when its translation is empty
+
+
+def _restore_regions(healed: Image.Image, original: Image.Image, restore_rects, keep_rects):
+    """Copy the original pixels back into `restore_rects` (+pad), except where a block that is
+    being drawn was erased: used when a block was erased ahead of translation but stayed
+    untranslated, so it looks exactly like the source (BUG.md B8 behaviour)."""
+    w, h = healed.size
+    sel = np.zeros((h, w), dtype=bool)
+    for (x0, y0, x1, y1) in restore_rects:
+        sel[max(0, y0 - RESTORE_PAD):min(h, y1 + RESTORE_PAD), max(0, x0 - RESTORE_PAD):min(w, x1 + RESTORE_PAD)] = True
+    for (x0, y0, x1, y1) in keep_rects:
+        sel[max(0, y0):min(h, y1), max(0, x0):min(w, x1)] = False
+    if sel.any():
+        out = np.array(healed)
+        out[sel] = np.array(original.convert("RGB"))[sel]
+        healed.paste(Image.fromarray(out))
