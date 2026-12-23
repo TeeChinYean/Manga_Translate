@@ -12,13 +12,12 @@ Protocol over a multiprocessing Pipe:
   parent -> None                                   (exit)
 The child first answers ("ready", info) or ("err", message) after loading the model.
 """
-import os
 import sys
 
 
 def worker_main(conn, model_path: str):
     try:
-        import numpy as np
+        import numpy as np  # noqa: F401 - a missing numpy fails here, at "ready", not mid-run
         import torch
         if not torch.cuda.is_available():
             conn.send(("err", "CUDA not available in worker"))

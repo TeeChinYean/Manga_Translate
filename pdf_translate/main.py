@@ -24,7 +24,6 @@ import os
 os.environ.setdefault("PYTORCH_NVML_BASED_CUDA_CHECK", "1")
 if os.getenv("CPU_ONLY", "").strip().lower() in ("1", "true", "yes", "on"):
     os.environ["CUDA_VISIBLE_DEVICES"] = "-1"     # CPU_ONLY=1: no library (torch, onnxruntime, child processes) may see the GPU
-import sys
 import time
 import warnings
 warnings.filterwarnings("ignore", category=UserWarning)

@@ -11,7 +11,6 @@ Protocol over a multiprocessing Pipe:
   parent -> None                                       exit
 """
 import os
-import sys
 
 BATCH = int(os.getenv("MANGA_OCR_BATCH", "16"))
 

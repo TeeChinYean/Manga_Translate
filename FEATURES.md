@@ -205,7 +205,7 @@
 - 涉及文件/模块：core/engine.py（`series_key_from_filename`、`set_active_series`、`_save_auto_terms`）、core/local_translator.py（改用当前漫画的词库）、main.py（每个任务开始时切换词库；上传接口可选 `series` 字段覆盖）、data/terms/
 - 实现要点：
   - 系列名 = PDF 文件名去掉卷号/话数/括号标签/末尾数字（「図書館の大魔術師 第5巻」→「図書館の大魔術師」，「One_Piece_Vol.12」→「One Piece」），所以同一系列各卷共用；文件名不分大小写
-  - data/terms/<系列>.json = 人工词库（第一次翻译时自动建空文件 `{}`，可手动填「原文: 译名」）；data/terms/<系列>.auto.json = LLM 自动发现（只做提示，不强制替换；AUTO_PROPER_NOUNS=1 才开启，gitignored）
+  - data/terms/<系列>.json = 人工词库（第一次翻译时自动建空文件 `{}`，可手动填「原文: 译名」）；data/terms/<系列>.auto.json = 旧版 LLM 自动发现的词条（只做提示，不强制替换，gitignored；自动发现已于 2026-12-23 删除，已有文件照旧读取）
   - 原有 295 条 + local_translator 的 13 条英文名已迁移到 data/terms/図書館の大魔術師.json（共 308 条），自动词条迁到 .auto.json
   - glossary.json（通用 IT/AI 术语）保持全局
   - 任务是一个接一个执行的，所以切换全局词库是安全的
@@ -513,4 +513,10 @@
 - 说明：worker 原来要把 PDF 从磁盘再读一遍算 MD5（100 MB 约 156 ms）。现在上传时用已在内存里的内容算好，随任务传给 worker；没带时照旧读文件。
 - 涉及文件/模块：main.py（`upload_pdf_file`、worker 的 pdf_hash）
 - 相关测试：test/test_data_movement.py
+- 状态：Done
+
+### [Translate] 删除专有名词自动发现 + 清 lint（2026-12-23）
+- 说明：AUTO_PROPER_NOUNS（默认关闭，实测每页多 ~10 s）连同 `_extract_proper_nouns_from_batch`、`_filter_discovered_terms`、`_save_auto_terms` 删除；已有的 `<系列>.auto.json` 照旧当 prompt 提示，翻译不变。新名词请手动加进 `<系列>.json`。另删掉没用的 import / 变量（ruff F 类全清），main.py 只 import sys 一次。
+- 涉及文件/模块：core/engine.py、core/local_translator.py、core/lama_worker.py、core/manga_worker.py、core/extractor.py、download_model.py、main.py
+- 相关测试：test/test_cleanup.py
 - 状态：Done

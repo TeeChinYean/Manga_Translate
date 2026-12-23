@@ -85,7 +85,7 @@ def _get_translator():
         if _translator_instance is not None:
             return _translator_instance
         try:
-            from transformers import pipeline, MarianMTModel, MarianTokenizer
+            from transformers import MarianMTModel, MarianTokenizer
             logger.info("[LocalTranslator] Loading Helsinki-NLP/opus-mt-en-zh model...")
             tokenizer = MarianTokenizer.from_pretrained("Helsinki-NLP/opus-mt-en-zh")
             model = MarianMTModel.from_pretrained("Helsinki-NLP/opus-mt-en-zh")
@@ -164,8 +164,7 @@ class LocalTranslator:
                 clean = translated.strip()
                 # Post-process: apply proper nouns
                 clean = _apply_proper_nouns(clean)
-                # Reject if model returned the original English unchanged
-                orig_text = texts[orig_idx].strip()
+                # Reject output without Chinese (e.g. the original English returned unchanged)
                 has_chinese = any('\u4e00' <= c <= '\u9fff' for c in clean)
                 if not has_chinese:
                     clean = ""

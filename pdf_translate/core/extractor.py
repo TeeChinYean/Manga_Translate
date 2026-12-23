@@ -7,7 +7,6 @@ original RGB text color extraction, and strict noise filter.
 """
 
 import os
-import re
 import warnings
 warnings.filterwarnings("ignore", category=UserWarning)
 warnings.filterwarnings("ignore", category=FutureWarning)

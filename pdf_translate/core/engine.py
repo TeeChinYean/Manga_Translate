@@ -498,7 +498,8 @@ def _call_turbovec_llm_raw(payload: dict, timeout: float = 15.0):
 # Two tiers (BUG.md B5):
 #   _PROPER_NOUNS : curated terms (terms/<series>.json, user-editable, + generic glossary.json).
 #                   Used for exact-match overrides, input/output canonicalization, prompt hints.
-#   _AUTO_TERMS   : terms the LLM discovered at runtime (terms/<series>.auto.json). Unverified,
+#   _AUTO_TERMS   : terms an earlier version let the LLM discover (terms/<series>.auto.json; the
+#                   discovery step was removed 2026-12-23, existing files are still read). Unverified,
 #                   so they are ONLY offered to the LLM as prompt hints, never force-applied.
 # Every term passes _is_valid_term(); ASCII terms only match on word boundaries so that
 # junk like "K" / "SO" / "5" can no longer rewrite unrelated text.
@@ -514,8 +515,6 @@ _AUTO_TERMS_PATH = ""
 _GLOSSARY_PATH = os.path.join(_DATA_DIR, "glossary.json")
 ACTIVE_SERIES = ""
 _TERMS_LOCK = threading.Lock()
-# Off by default: measured ~10s per page (31% of translation time) for ~11 tokens of output.
-AUTO_PROPER_NOUNS_ENABLED = os.getenv("AUTO_PROPER_NOUNS", "0") == "1"
 
 _CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]")
 
@@ -1010,93 +1009,6 @@ def _polish_batch_dialogues_json(polish_tasks: list) -> dict:
     return result_dict
 
 
-def _filter_discovered_terms(parsed: dict, sources: list, translations: list) -> dict:
-    """
-    Keep only LLM-proposed terms that are grounded in this batch: the key must occur in a
-    source text and the value in a translation, and the pair must pass _is_valid_term.
-    """
-    src_all = "\n".join(sources)
-    trans_all = "\n".join(translations)
-    kept = {}
-    for k, v in (parsed or {}).items():
-        k_clean, v_clean = str(k).strip(), str(v).strip()
-        if not _is_valid_term(k_clean, v_clean):
-            continue
-        if k_clean in _PROPER_NOUNS or k_clean in _AUTO_TERMS:
-            continue
-        if not _term_in_text(k_clean, src_all) or v_clean not in trans_all:
-            continue
-        kept[k_clean] = v_clean
-    return kept
-
-
-def _save_auto_terms():
-    """Atomic write of the auto-discovered terms file (caller holds _TERMS_LOCK)."""
-    if not _AUTO_TERMS_PATH:
-        return          # no active series: keep discoveries in memory only
-    os.makedirs(os.path.dirname(_AUTO_TERMS_PATH), exist_ok=True)
-    tmp = _AUTO_TERMS_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(_AUTO_TERMS, f, ensure_ascii=False, indent=4)
-    os.replace(tmp, _AUTO_TERMS_PATH)
-
-
-def _extract_proper_nouns_from_batch(blocks: list, results: list):
-    """
-    用 LLM 分析刚才这批翻译，提取可能遗漏的专有名词，写入当前漫画的 terms/<series>.auto.json。
-    这些词条未经人工确认，只作为后续 prompt 的参考，不会强制替换原文/译文（BUG.md B5）。
-    设置环境变量 AUTO_PROPER_NOUNS=0 可关闭（省去每批一次 LLM 调用）。
-    """
-    if not AUTO_PROPER_NOUNS_ENABLED:
-        return
-    pairs, sources, translations = [], [], []
-    for i, block in enumerate(blocks):
-        if block.get("is_sfx"): continue
-        orig = block.get("cleaned_text", "").strip()
-        trans = results[i].strip()
-        if orig and trans and len(orig) > 4:
-            pairs.append(f"原文: {orig} | 译文: {trans}")
-            sources.append(orig)
-            translations.append(trans)
-            
-    if not pairs:
-        return
-        
-    prompt = "以下是一批漫画翻译对话。请提取其中明显的【特有专有名词】（如角色名、地名、特有招式等），特别是全大写的英文/罗马音单词或特殊称谓。如果没有发现专有名词，请返回空字典。严格输出纯 JSON，格式如: {\"原文专有名词\": \"中文译名\"}。\n\n" + "\n".join(pairs)
-    
-    payload = {
-        "model": TURBOVEC_MODEL,
-        "messages": [
-            {"role": "system", "content": "你是一个专有名词提取器。只返回JSON，禁止任何其他文字。"},
-            {"role": "user", "content": prompt}
-        ],
-        "temperature": 0.1,
-        "max_tokens": 512,
-        "response_format": {"type": "json_object"}
-    }
-    try:
-        data = _call_turbovec_llm(payload, timeout=8.0, tag="proper_nouns")
-        if data and "choices" in data and len(data["choices"]) > 0:
-            content = data["choices"][0]["message"]["content"].strip()
-            try:
-                parsed = json.loads(content)
-            except json.JSONDecodeError:
-                return
-            if not isinstance(parsed, dict):
-                return
-            with _TERMS_LOCK:
-                kept = _filter_discovered_terms(parsed, sources, translations)
-                if kept:
-                    _AUTO_TERMS.update(kept)
-                    try:
-                        _save_auto_terms()
-                        logger.info(f"[Dynamo] +{len(kept)} auto terms (hint-only): {kept}")
-                    except Exception as e:
-                        logger.warning(f"[Dynamo] Failed to save auto terms: {e}")
-    except Exception as e:
-        logger.warning(f"[Dynamo] Proper noun extraction failed: {e}")
-
-
 # Chinese scanlation (汉化组) lettering style for Japanese manga (user request 2026-09-28).
 MANGA_SYSTEM_PROMPT = (
     "你是资深日漫汉化组的翻译兼嵌字编辑，把日文漫画台词译成中文汉化版里的台词。\n"
@@ -1506,8 +1418,6 @@ class HighPerformanceTranslationEngine:
             eng = b.get("translation_engine", "Unknown")
             engine_counts[eng] = engine_counts.get(eng, 0) + 1
 
-        # ── Step 6: Dynamically Extract Proper Nouns ─────────────────────────
-        _extract_proper_nouns_from_batch(blocks, results)
         breakdown = _stats_end()
 
         elapsed = time.time() - t0

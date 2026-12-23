@@ -1,6 +1,5 @@
 import os
 import urllib.request
-import json
 import shutil
 
 # Target directory
