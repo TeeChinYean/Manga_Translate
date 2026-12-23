@@ -92,7 +92,7 @@ app = FastAPI(
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 UPLOAD_DIR = os.path.join(BASE_DIR, "data", "uploads")
 STATIC_DIR = os.path.join(BASE_DIR, "static")
-CACHE_DIR = os.path.join(BASE_DIR, "data", "cache")  # page cache of the C# entry (core/pipeline.py); swept on startup
+CACHE_DIR = os.path.join(BASE_DIR, "data", "cache")  # holds last_result (box editor); swept on startup
 
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 os.makedirs(STATIC_DIR, exist_ok=True)
@@ -140,18 +140,11 @@ def parse_page_range(range_str: str, max_pages: int) -> set:
     return pages if pages else set(range(1, max_pages + 1))
 
 
-PIPELINE_MODES = ("auto", "stream", "overlap", "overlap_render", "serial")
-# overlap        : OCR + translate -> unload OCR -> LaMa after ALL translation
+PIPELINE_MODES = ("auto", "overlap", "overlap_render", "serial")
+# auto / overlap : OCR + translate -> unload OCR -> LaMa after ALL translation
+#                  (any unknown value, e.g. the old 'stream', also resolves to overlap)
 # overlap_render : OCR + translate -> unload OCR -> translate + LaMa together
 OVERLAP_MODES = ("overlap", "overlap_render")
-# 'auto': serial for short jobs, overlap for long ones. Measured 2026-09-28 on 第5巻:
-#   10 pages: serial 95.5s (translation ~10s, nothing to hide)
-#   50 pages: overlap 472.1s vs serial 566.5s (overlap hides ~145s of LLM time behind extraction)
-AUTO_OVERLAP_MIN_PAGES = max(1, int(os.getenv("AUTO_OVERLAP_MIN_PAGES", "20")))
-# 'auto' with GPU LaMa: overlap (extract || translate, render after translation). AUTO_GPU_MODE=serial = old
-AUTO_GPU_MODE = os.getenv("AUTO_GPU_MODE", "overlap").strip().lower()
-if AUTO_GPU_MODE not in ("overlap", "serial", "stream"):
-    AUTO_GPU_MODE = "overlap"
 
 
 def resolve_pipeline_mode(mode: str, n_pages: int) -> str:
@@ -956,9 +949,8 @@ async def translation_worker():
                         from core.engine import restart_llm_if_evicted
                         if await asyncio.to_thread(restart_llm_if_evicted):
                             _mark("llm_restarted")
-                    # 'stream' : extract / translate / render all concurrently (original behaviour)
-                    # 'overlap': extract + translate concurrently; when extraction ends, unload OCR,
-                    #            then render concurrently with the remaining translation
+                    # extract + translate concurrently; when extraction ends, unload OCR,
+                    # then render (after all translation in 'overlap', beside it in 'overlap_render')
                     await run_three_stage_pipeline(
                         extracted_pages(),
                         translate_page,
@@ -1208,169 +1200,6 @@ async def serve_index_dashboard():
             return HTMLResponse(content=f.read(), status_code=200)
     else:
         raise HTTPException(status_code=404, detail="Index templates not found.")
-
-# Session memory database for interactive tuning preview
-preview_sessions = {}
-preview_lock = asyncio.Lock()
-
-@app.post("/api/v1/preview/render")
-async def preview_render_page(
-    file: UploadFile = File(None),
-    preview_id: str = Form(None),
-    page_num: int = Form(1),
-    ink_thresh: int = Form(95),
-    dilate_iter: int = Form(2),
-    max_stroke_ratio: float = Form(0.35),
-    font_scale: float = Form(1.0),
-    source_lang: str = Form("Japanese")
-):
-    """
-    Lightning-fast interactive preview rendering endpoint for tuning sidebar:
-    1. First call with file: uploads PDF, creates preview_id, extracts requested page layout & text.
-    2. Subsequent calls with preview_id: uses cached layout and text, only re-runs inpainting & typography in ~25ms!
-    Returns original, mask overlay (highlighting ink in magenta), and rendered result base64 images.
-    """
-    global translation_engine
-    import time
-    t0 = time.time()
-    
-    try:
-        async with preview_lock:
-            if file is not None and file.filename:
-                if not file.filename.endswith(".pdf"):
-                    return {"success": False, "error": "Only PDF files are supported for preview."}
-                preview_id = uuid.uuid4().hex[:10]
-                temp_preview_path = os.path.join(UPLOAD_DIR, f"preview_{preview_id}_{file.filename}")
-                try:
-                    content = await file.read()
-                    with open(temp_preview_path, "wb") as f:
-                        f.write(content)
-                except Exception as ex:
-                    return {"success": False, "error": f"Failed to save preview upload: {ex}"}
-                
-                try:
-                    doc = fitz.open(temp_preview_path)
-                    total_pages = len(doc)
-                    doc.close()
-                except Exception as ex:
-                    return {"success": False, "error": f"Invalid PDF file: {ex}"}
-
-                # Bound cache size to prevent memory/disk bloat
-                if len(preview_sessions) >= 8:
-                    oldest_id = min(preview_sessions.keys(), key=lambda k: preview_sessions[k].get("last_accessed", 0))
-                    old_info = preview_sessions.pop(oldest_id, None)
-                    if old_info and os.path.exists(old_info.get("pdf_path", "")):
-                        try:
-                            os.remove(old_info["pdf_path"])
-                        except Exception:
-                            pass
-
-                preview_sessions[preview_id] = {
-                    "pdf_path": temp_preview_path,
-                    "total_pages": total_pages,
-                    "pages": {},
-                    "translated_text_map": {},
-                    "last_accessed": time.time()
-                }
-            elif preview_id:
-                if preview_id not in preview_sessions:
-                    return {"success": False, "error": "Preview session expired or not found. Please re-select the file."}
-                preview_sessions[preview_id]["last_accessed"] = time.time()
-            else:
-                return {"success": False, "error": "Either file or preview_id must be provided."}
-
-        sess = preview_sessions[preview_id]
-        pdf_path = sess["pdf_path"]
-        total_pages = sess["total_pages"]
-        page_num = max(1, min(int(page_num), total_pages))
-
-        # 1. Ensure page layout is extracted (cached per session)
-        if page_num not in sess["pages"]:
-            extractor = PDFLayoutExtractor(pdf_path)
-            page_data = await asyncio.to_thread(extractor._extract_single_page, pdf_path, page_num, source_lang)
-            sess["pages"][page_num] = page_data
-        else:
-            page_data = sess["pages"][page_num]
-
-        # 2. Ensure text blocks are translated (cached per session)
-        if translation_engine is None:
-            translation_engine = HighPerformanceTranslationEngine()
-
-        untranslated_blocks = []
-        for b in page_data.get("blocks", []):
-            b_key = (page_num, b["id"])
-            if b_key not in sess["translated_text_map"]:
-                raw_text = b.get("text", "").strip()
-                if raw_text:
-                    untranslated_blocks.append(b)
-                else:
-                    sess["translated_text_map"][b_key] = ""
-
-        if untranslated_blocks:
-            try:
-                await asyncio.to_thread(translation_engine.translate_batch, untranslated_blocks, source_lang=source_lang)
-                for b in untranslated_blocks:
-                    sess["translated_text_map"][(page_num, b["id"])] = b.get("translated_text", "")
-            except Exception as trans_ex:
-                logger.warning(f"Preview translation fallback: {trans_ex}")
-                for b in untranslated_blocks:
-                    sess["translated_text_map"][(page_num, b["id"])] = b.get("text", "")
-
-        # 3. Render preview images using tuned parameters
-        doc = fitz.open(pdf_path)
-        src_page = doc[page_num - 1]
-
-        renderer = PDFLayoutRenderer(
-            original_pdf_path=pdf_path,
-            ink_thresh=ink_thresh,
-            dilate_iter=dilate_iter,
-            max_stroke_ratio=max_stroke_ratio,
-            font_scale=font_scale
-        )
-
-        t_render = time.time()
-        preview_output = await asyncio.to_thread(
-            renderer.render_preview_images,
-            page_data,
-            src_page,
-            sess["translated_text_map"]
-        )
-        doc.close()
-        render_time_ms = int((time.time() - t_render) * 1000)
-        total_time_ms = int((time.time() - t0) * 1000)
-
-        detected_blocks = []
-        for b in page_data.get("blocks", []):
-            b_id = b["id"]
-            detected_blocks.append({
-                "id": b_id,
-                "text": b.get("text", ""),
-                "translated": sess["translated_text_map"].get((page_num, b_id), ""),
-                "bbox": b.get("bbox", [])
-            })
-
-        return {
-            "success": True,
-            "preview_id": preview_id,
-            "page_num": page_num,
-            "total_pages": total_pages,
-            "original_img": preview_output["original"],
-            "mask_img": preview_output["mask"],
-            "result_img": preview_output["result"],
-            "blocks_count": preview_output["blocks_count"],
-            "blocks": detected_blocks,
-            "render_time_ms": render_time_ms,
-            "total_time_ms": total_time_ms,
-            "params": {
-                "ink_thresh": ink_thresh,
-                "dilate_iter": dilate_iter,
-                "max_stroke_ratio": max_stroke_ratio,
-                "font_scale": font_scale
-            }
-        }
-    except Exception as e:
-        logger.error(f"Failed to generate preview: {e}", exc_info=True)
-        return {"success": False, "error": str(e)}
 
 # ── Box editor: the browser keeps the source PDF, the server keeps a copy only while editing ──
 edit_sessions = {}          # edit_id -> {"pdf_path", "total_pages"}

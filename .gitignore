@@ -73,3 +73,6 @@ GOAL.md
 tests/
 pdf_translate/test_*.py
 pre_commit_check.bat
+
+# Local test suite (not published)
+test/

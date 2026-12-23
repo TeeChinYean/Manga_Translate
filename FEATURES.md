@@ -30,7 +30,7 @@
 - 涉及文件/模块：
   - `pdf_translate/core/gpu_budget.py`（新增）：显存探测 + 分配计划。
   - `pdf_translate/core/extractor.py`：`prepare_extract_devices`、`_device_for`、`_demote_to_cpu`；三个模型的 getter 按分配结果选择设备。
-  - `main.py` / `core/pipeline.py`：每个任务开始时调用；完成信息里带 `extract_devices`，前端控制台会显示。
+  - `main.py`：每个任务开始时调用；完成信息里带 `extract_devices`，前端控制台会显示。
   - `scratch/gpu_diag.py`：环境诊断脚本。
 - 实现要点：
   - 显存探测顺序：`torch.cuda.mem_get_info` → `nvidia-smi` → Windows WMI GPU 计数器。用 WMI 类名而不是 Get-Counter 路径，是因为后者在中文 Windows 上会被本地化。
@@ -214,7 +214,7 @@
 
 ### 任务结束后自动清理缓存与输出文件（static / cache / uploads / 临时渲染目录）
 - 说明：不再在磁盘上累积文件。页缓存 data/cache/<pdf-hash>/ 和临时渲染目录 pdf_render_* 在任务结束时（成功、失败或取消）删除；static/ 里的输出文件（PDF / ZIP / DOC / JSON）下载一次后立即删除，没下载的在下一个任务开始时删除；如果下载后突然关机或服务崩溃，下次启动时清空 static/、data/cache/、data/uploads/ 和残留的 pdf_render_* 目录
-- 涉及文件/模块：main.py（`clear_dir_contents`、`clear_leftovers`（startup 调用）、worker `finally`、下载接口 `BackgroundTask(_remove_quietly)`）、core/pipeline.py（C# 入口同样在 `finally` 删除页缓存和临时目录）、templates/index.html（`oneShotDownload`：按钮点一次后变灰，因为文件已被删除）
+- 涉及文件/模块：main.py（`clear_dir_contents`、`clear_leftovers`（startup 调用）、worker `finally`、下载接口 `BackgroundTask(_remove_quietly)`）、templates/index.html（`oneShotDownload`：按钮点一次后变灰，因为文件已被删除）
 - 实现要点：
   - 取代 B10 的「static 保留最新 20 个文件」策略；之前任务的下载链接不再保留
   - 页缓存只在任务内有效，同一 PDF 再次翻译会重新翻译所有页（用户确认）
@@ -435,3 +435,10 @@
 - 相关测试：tests/test_text_ink.py（10 项，已加入 pre-commit）
 - 状态：Done
 
+
+### [Repo] 删除不再使用的代码（2026-12-23）
+- 说明：删除网页版用不到、也没有任何地方引用的代码；翻译、擦字、排版流程不变。
+- 删除：C# 入口（Program.cs、PdfTranslate.Native.cs、NativeEngine/、PdfTranslate.CSharp/、setup_csharp_env.sh）、core/pipeline.py（只给 C# 入口用）、core/llm_filter.py、setup_ollama_env.sh、mit_config.json、config/trtllm_config.json；已隐藏的「实时重绘调优」侧栏（前端 CSS/HTML/JS、`/api/v1/preview/render`、`render_preview_images`）以及没有调用者的 `render_translated_pdf` / `_embed_image_on_page`；失效的 `AUTO_OVERLAP_MIN_PAGES`、`AUTO_GPU_MODE`；下拉框里与「自动」相同的 stream / overlap 选项（旧值仍按 overlap 处理）。
+- 保留：export_onnx.py（导出 ONNX 模型用）、EasyOCR、韩文 / 英文路线。
+- 相关测试：test/test_dead_code_removal.py
+- 状态：Done
