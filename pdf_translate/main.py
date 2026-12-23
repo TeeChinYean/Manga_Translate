@@ -200,7 +200,8 @@ def clear_leftovers() -> None:
 # translation starts, replaced by the next edit, swept on startup (CACHE_DIR). KEEP_LAST_RESULT=0 disables.
 KEEP_LAST_RESULT = os.getenv("KEEP_LAST_RESULT", "1") != "0"
 LAST_RESULT_DIR = os.path.join(CACHE_DIR, "last_result")
-last_result = {}   # {"task_id", "dir", "pages": {page: jpg path}, "data": {page: {"page","w","h","blocks"}}}
+last_result = {}   # {"task_id", "dir", "pages": {page: jpg path}, "data": {page: {"page","w","h","blocks"}},
+                   #  "erased": {page: {"path": erased png, "blocks", "regions", "params"}}}
 
 
 def drop_last_result() -> None:
@@ -210,9 +211,10 @@ def drop_last_result() -> None:
         shutil.rmtree(d, ignore_errors=True)
 
 
-def store_last_result(task_id: str, pages: dict, data: dict) -> None:
+def store_last_result(task_id: str, pages: dict, data: dict, erased: dict = None) -> None:
     """Copy the rendered pages into their own folder (the render temp dir is deleted at task end)
-    and replace the previous result."""
+    and replace the previous result. erased (P4): {page: renderer erased_meta entry}; the erased
+    PNGs are kept too, so an edit that only changes the lettering does not erase again."""
     old_dir = last_result.get("dir")
     new_dir = os.path.join(LAST_RESULT_DIR, task_id)
     os.makedirs(new_dir, exist_ok=True)
@@ -224,8 +226,18 @@ def store_last_result(task_id: str, pages: dict, data: dict) -> None:
         if os.path.abspath(src) != os.path.abspath(dst):
             shutil.copyfile(src, dst)
         kept[int(p)] = dst
+    kept_erased = {}
+    for p, meta in (erased or {}).items():
+        src = (meta or {}).get("path", "")
+        if not src or not os.path.exists(src):
+            continue
+        dst = os.path.join(new_dir, f"erased_{int(p):04d}.png")
+        if os.path.abspath(src) != os.path.abspath(dst):
+            shutil.copyfile(src, dst)
+        kept_erased[int(p)] = dict(meta, path=dst)
     last_result.clear()
-    last_result.update({"task_id": task_id, "dir": new_dir, "pages": kept, "data": dict(data)})
+    last_result.update({"task_id": task_id, "dir": new_dir, "pages": kept, "data": dict(data),
+                        "erased": kept_erased})
     if old_dir and os.path.abspath(old_dir) != os.path.abspath(new_dir):
         shutil.rmtree(old_dir, ignore_errors=True)
 
@@ -542,7 +554,8 @@ async def translation_worker():
             if task.get("base_task_id"):
                 if last_result.get("task_id") != task["base_task_id"]:
                     raise Exception("上一次的翻译结果已过期（服务器已清理），请重新翻译。")
-                base_result = {"pages": dict(last_result["pages"]), "data": dict(last_result["data"])}
+                base_result = {"pages": dict(last_result["pages"]), "data": dict(last_result["data"]),
+                               "erased": dict(last_result.get("erased") or {})}
             else:
                 drop_last_result()
             
@@ -819,7 +832,18 @@ async def translation_worker():
                 p_num = page["page_num"]
                 src_page = src_doc[p_num - 1]
                 dest_path = None
-                if p_num in erase_ahead:   # P3: already erased, only the lettering is left
+                if base_result and p_num in base_result["erased"]:
+                    # P4: box editor re-render where the erased boxes did not move: only re-letter
+                    erased = renderer.erased_from_cache(base_result["erased"][p_num], page)
+                    if erased is not None:
+                        try:
+                            dest_path = await renderer.letter_page(erased, src_page, translated_text_map, temp_dir)
+                        except Exception as rl_err:
+                            logger.warning(f"[Editor] page {p_num}: cached erase unusable ({rl_err}), full render")
+                            dest_path = None
+                        if dest_path is not None:
+                            renderer.erased_meta[p_num] = base_result["erased"][p_num]
+                if dest_path is None and p_num in erase_ahead:   # P3: already erased, only the lettering is left
                     try:
                         erased = await erase_ahead[p_num]
                         dest_path = await renderer.letter_page(erased, src_page, translated_text_map, temp_dir)
@@ -1188,8 +1212,10 @@ async def translation_worker():
             
             if KEEP_LAST_RESULT:
                 try:
+                    keep_erased = dict(base_result["erased"]) if base_result else {}
+                    keep_erased.update(renderer.erased_meta)   # pages rendered now replace older ones
                     await asyncio.to_thread(store_last_result, task_id, dict(temp_paths),
-                                            {ep["page"]: ep for ep in edit_pages})
+                                            {ep["page"]: ep for ep in edit_pages}, keep_erased)
                 except Exception as keep_err:
                     logger.warning(f"[Editor] could not keep the result for later edits: {keep_err}")
                     drop_last_result()

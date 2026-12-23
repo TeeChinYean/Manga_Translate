@@ -1661,6 +1661,9 @@ class PDFLayoutRenderer:
         self.dilate_iter = int(dilate_iter)
         self.max_stroke_ratio = float(max_stroke_ratio)
         self.font_scale = float(font_scale)
+        # P4: page_num -> erased page kept on disk + what was erased, so a later edit that only
+        # changes text / font / size / direction can re-letter it without erasing again
+        self.erased_meta = {}
 
     # ── Page rendering ──────────────────────────────────────────────────────
     # Heavy CPU work (mask building, Telea, text drawing, JPEG encode) runs in worker
@@ -1946,6 +1949,8 @@ class PDFLayoutRenderer:
             t = time.time()
             await asyncio.to_thread(healed.save, erased_path, format="PNG", compress_level=1)
             _rstat("erased_save", time.time() - t)
+            self.erased_meta[page_num] = {"path": erased_path, "blocks": prep["blocks"],
+                                          "regions": prep["regions"], "params": self._erase_params()}
         return {
             "page_num": page_num,
             "blocks": prep["blocks"],                # (dx0, dy0, dx1, dy1, text, block, style)
@@ -1955,6 +1960,28 @@ class PDFLayoutRenderer:
             "original": img if keep_original else None,
             "erased_path": erased_path,
         }
+
+    def _erase_params(self):
+        return (self.ink_thresh, self.dilate_iter, round(self.max_stroke_ratio, 4))
+
+    def erased_from_cache(self, cached, page_data, tol=None):
+        """P4: state for letter_page() from an earlier erase of this page, or None when it cannot be
+        reused: other erase parameters, the file is gone, or an erased box was moved, resized or
+        deleted. Boxes that were not erased then and are translated now make letter_page() fall
+        back to the full render."""
+        if not cached or cached.get("params") != self._erase_params() or not os.path.exists(cached.get("path", "")):
+            return None
+        tol = BBOX_TOLERANCE_PT if tol is None else tol
+        current = {b["id"]: b for b in page_data.get("blocks", [])}
+        blocks = []
+        for (dx0, dy0, dx1, dy1, _text, old_block, style) in cached["blocks"]:
+            new_block = current.get(old_block["id"])
+            if new_block is None or not _same_bbox(new_block.get("bbox"), old_block.get("bbox"), tol):
+                return None
+            blocks.append((dx0, dy0, dx1, dy1, "", new_block, style))
+        return {"page_num": page_data["page_num"], "blocks": blocks, "regions": dict(cached["regions"]),
+                "erase_ids": set(cached["regions"]), "healed": None, "original": None,
+                "erased_path": cached["path"]}
 
     async def letter_page(self, erased, src_page, translated_text_map, temp_dir):
         """Stage 2 of a page render: draw the translations onto the erased page and save the JPEG.
@@ -2008,6 +2035,13 @@ class PDFLayoutRenderer:
 
 
 RESTORE_PAD = 6   # px around an erased block that is put back when its translation is empty
+BBOX_TOLERANCE_PT = 0.5   # box editor round trip (normalised coords) may move a box by a hair
+
+
+def _same_bbox(a, b, tol: float = BBOX_TOLERANCE_PT) -> bool:
+    if not a or not b or len(a) != 4 or len(b) != 4:
+        return False
+    return all(abs(float(x) - float(y)) <= tol for x, y in zip(a, b))
 
 
 def _restore_regions(healed: Image.Image, original: Image.Image, restore_rects, keep_rects):

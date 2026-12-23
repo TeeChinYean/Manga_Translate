@@ -471,3 +471,14 @@
 - 相关测试：test/test_p3_erase_split.py、test/test_p3_pipeline.py（stub 提取 + stub LLM 跑真实 worker：erase_ahead_done 早于 translate_done，输出 PDF 与 ERASE_AHEAD=0 相同）
 - 风险：GPU LaMa 机器上，提前擦字用的是 ONNX 输出（与 torch 输出 PSNR 中位 20.8 dB，之前对比图判断画质相当）；多一个 ONNX LaMa 在内存里
 - 状态：Done（待本机用 scratch/bench_modes.py 1-30 页实测）
+
+### [Box Editor] 只改文字 / 字体 / 字号 / 方向时不重新擦字（P4）
+- 说明：每页擦好的图（erased_<页>.png）和擦字时的框位置、样式会跟 last_result 一起保留。框编辑器重绘某页时，如果被擦的框都没有移动、删除，擦字参数也没变，就直接在保留的擦字图上重新排字（约 40 ms/页），不再重新做遮罩、Telea、LaMa。
+- 涉及文件/模块：core/renderer.py（`erased_meta`、`erased_from_cache()`、`_same_bbox`、`BBOX_TOLERANCE_PT`）、main.py（`store_last_result(..., erased)`、`last_result["erased"]`、`render_page`）
+- 实现要点：
+  - 框编辑器坐标来回换算会有极小误差，bbox 差 ≤ 0.5pt 视为没动
+  - 新增的框、原来没擦现在有译文的框 → 这一页改走完整重绘；清空译文的框 → 贴回原图
+  - 没重绘的页沿用上次的擦字图，下一次编辑仍可用
+  - 磁盘：每页多一张 PNG（compress_level=1），开始新翻译时和 last_result 一起删除；KEEP_LAST_RESULT=0 时不保留
+- 相关测试：test/test_p4_reletter_cache.py（与完整重绘逐像素相同、框移动 / 删除 / 参数变 / 文件不见时不用缓存、真实 worker 两次运行：第二次没有 masks / telea / lama 统计且输出一致）
+- 状态：Done
